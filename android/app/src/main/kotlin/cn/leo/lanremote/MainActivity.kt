@@ -1,5 +1,8 @@
 package cn.leo.lanremote
 
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.view.KeyEvent
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -22,6 +25,16 @@ class MainActivity : FlutterActivity() {
             }
             override fun onCancel(arguments: Any?) { sink = null }
         })
+        MethodChannel(messenger, "lanremote/update").setMethodCallHandler { call, result ->
+            try {
+                when (call.method) {
+                    "version" -> result.success(installedVersion())
+                    "openRelease" -> result.success(openGithubRelease(call.argument<String>("url"), false))
+                    "openApk" -> result.success(openGithubRelease(call.argument<String>("url"), true))
+                    else -> result.notImplemented()
+                }
+            } catch (e: Exception) { result.error("UPDATE_ERROR", e.javaClass.simpleName, null) }
+        }
         MethodChannel(messenger, "lanremote/control").setMethodCallHandler { call, result ->
             try {
                 val v: Any? = when (call.method) {
@@ -49,6 +62,40 @@ class MainActivity : FlutterActivity() {
                 result.success(v)
             } catch (e: Exception) { result.error("REMOTE_ERROR", e.javaClass.simpleName, null) }
         }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun installedVersion(): Map<String, Any> {
+        val info = packageManager.getPackageInfo(packageName, 0)
+        val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode
+                   else info.versionCode.toLong()
+        return mapOf(
+            "name" to (info.versionName ?: ""),
+            "code" to code,
+            "arm64" to Build.SUPPORTED_ABIS.contains("arm64-v8a")
+        )
+    }
+
+    // Only a user tap can open a version-specific release or the verified
+    // release's named APK in the browser. APK installation remains with Android.
+    private fun openGithubRelease(url: String?, apk: Boolean): Boolean {
+        if (url == null) return false
+        val uri = Uri.parse(url)
+        if (uri.scheme != "https" || uri.host != "github.com" ||
+            (uri.port != -1 && uri.port != 443) || uri.userInfo != null ||
+            uri.query != null || uri.fragment != null) return false
+        val parts = uri.pathSegments
+        if (parts.size != (if (apk) 6 else 5) ||
+            !Regex("[A-Za-z0-9-]+").matches(parts[0]) ||
+            !Regex("[A-Za-z0-9][A-Za-z0-9._-]*").matches(parts[1]) ||
+            parts[2] != "releases" ||
+            parts[3] != (if (apk) "download" else "tag") ||
+            !Regex("v[0-9]+\\.[0-9]+\\.[0-9]+").matches(parts[4]) ||
+            (apk && parts[5] != "LAN-Remote-${parts[4]}-arm64.apk")) return false
+        return try {
+            startActivity(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE))
+            true
+        } catch (_: Exception) { false }
     }
 
     // Hardware volume keys mirror the iPhone remote while a TV is connected.

@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import 'update_service.dart';
+
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   LicenseRegistry.addLicense(() async* {
@@ -18,10 +20,17 @@ void main() {
 
 const control = MethodChannel('lanremote/control');
 const events = EventChannel('lanremote/events');
+const updateChannel = MethodChannel('lanremote/update');
 const accent = Color(0xff76b5ff);
 
 class LanRemote extends StatefulWidget {
-  const LanRemote({super.key});
+  const LanRemote({
+    super.key,
+    this.updateService = const ReleaseUpdateService(),
+  });
+
+  final ReleaseUpdateService updateService;
+
   @override
   State<LanRemote> createState() => _LanRemoteState();
 }
@@ -42,8 +51,9 @@ class _LanRemoteState extends State<LanRemote> {
         brightness: brightness,
         colorScheme: scheme,
         useMaterial3: true,
-        scaffoldBackgroundColor:
-            dark ? const Color(0xff121318) : const Color(0xffe9eff6),
+        scaffoldBackgroundColor: dark
+            ? const Color(0xff121318)
+            : const Color(0xffe9eff6),
         splashFactory: InkRipple.splashFactory,
         inputDecorationTheme: InputDecorationTheme(
           filled: true,
@@ -63,12 +73,14 @@ class _LanRemoteState extends State<LanRemote> {
       darkTheme: theme(Brightness.dark),
       themeMode: mode,
       home: RemoteHome(
+        updateService: widget.updateService,
         toggleTheme: () {
           final dark = mode != ThemeMode.dark;
           setState(() => mode = dark ? ThemeMode.dark : ThemeMode.light);
           unawaited(
-            control.invokeMethod<void>(
-                'setTheme', {'dark': dark}).catchError((_) {}),
+            control
+                .invokeMethod<void>('setTheme', {'dark': dark})
+                .catchError((_) {}),
           );
         },
         onTheme: (dark) {
@@ -85,7 +97,9 @@ class RemoteHome extends StatefulWidget {
     super.key,
     required this.toggleTheme,
     required this.onTheme,
+    this.updateService = const ReleaseUpdateService(),
   });
+  final ReleaseUpdateService updateService;
   final VoidCallback toggleTheme;
   final ValueChanged<bool> onTheme;
   @override
@@ -103,6 +117,10 @@ class _RemoteHomeState extends State<RemoteHome> {
   final text = TextEditingController();
   final keyboardFocus = FocusNode();
   Timer? textTimer;
+  Timer? updateTimer;
+  InstalledVersion? installedVersion;
+  AvailableUpdate? availableUpdate;
+  bool checkingUpdate = false;
   bool touchMode = true;
   bool vibrate = true;
   bool updatingText = false;
@@ -132,9 +150,228 @@ class _RemoteHomeState extends State<RemoteHome> {
       },
     );
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) invoke('scan', {'auto': true});
+      if (mounted) {
+        invoke('scan', {'auto': true});
+        unawaited(prepareUpdateCheck());
+      }
     });
   }
+
+  Future<InstalledVersion?> readInstalledVersion() async {
+    try {
+      final data = await updateChannel.invokeMapMethod<String, dynamic>(
+        'version',
+      );
+      if (data == null ||
+          data['name'] is! String ||
+          data['code'] is! int ||
+          data['arm64'] is! bool)
+        return null;
+      return InstalledVersion(
+        data['name'] as String,
+        data['code'] as int,
+        data['arm64'] as bool,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> prepareUpdateCheck() async {
+    final version = await readInstalledVersion();
+    if (!mounted || version == null) return;
+    setState(() => installedVersion = version);
+    if (version.arm64) {
+      // Background lookup is best-effort, after LAN discovery begins. It never
+      // blocks remote controls, opens a browser, or shows a modal on startup.
+      updateTimer = Timer(const Duration(seconds: 3), () {
+        unawaited(checkUpdate(manual: false));
+      });
+    }
+  }
+
+  Future<void> checkUpdate({required bool manual}) async {
+    if (checkingUpdate) {
+      if (manual) notice('正在检查更新，请稍候');
+      return;
+    }
+    updateTimer?.cancel();
+    checkingUpdate = true;
+    if (manual) notice('正在检查 GitHub 最新版本…');
+    try {
+      final installed = installedVersion ?? await readInstalledVersion();
+      if (!mounted) return;
+      if (installed == null) {
+        if (manual) notice('无法读取本机版本，请稍后重试');
+        return;
+      }
+      installedVersion = installed;
+      final update = await widget.updateService.check(installed);
+      if (!mounted) return;
+      final isNewNotice =
+          update != null && availableUpdate?.version != update.version;
+      setState(() => availableUpdate = update);
+      if (manual) {
+        if (update == null) {
+          notice('当前已是最新版本');
+        } else {
+          await showUpdate(update);
+        }
+      } else if (update != null &&
+          isNewNotice &&
+          stage == 'devices' &&
+          ModalRoute.of(context)?.isCurrent == true) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('发现新版本 ${update.version}'),
+            duration: const Duration(seconds: 5),
+            action: SnackBarAction(
+              label: '查看',
+              onPressed: () => showUpdate(update),
+            ),
+          ),
+        );
+      }
+    } on UpdateException catch (error) {
+      if (manual && mounted) {
+        switch (error.failure) {
+          case UpdateFailure.unavailable:
+            notice('暂时无法访问 GitHub 或尚未发布版本，请稍后重试');
+            break;
+          case UpdateFailure.invalidRelease:
+            notice('发布版本信息验证失败，请稍后重试');
+            break;
+          case UpdateFailure.unsupportedDevice:
+            notice('当前设备不支持 ARM64 自动更新');
+            break;
+        }
+      }
+    } catch (_) {
+      if (manual && mounted) notice('网络不可用，稍后再试');
+    } finally {
+      checkingUpdate = false;
+    }
+  }
+
+  Future<void> showUpdate(AvailableUpdate update) async {
+    if (!mounted) return;
+    final action = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('发现新版本 ${update.version}'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('当前版本：${installedVersion?.name ?? '未知'}'),
+            const SizedBox(height: 8),
+            Text(
+              'ARM64 APK · ${(update.size / (1024 * 1024)).toStringAsFixed(1)} MB',
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              'APK 由浏览器下载，安装由 Android 系统确认并验证应用签名，不会静默安装。可在 GitHub 查看发布说明。',
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('稍后'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, 'release'),
+            child: const Text('发布说明'),
+          ),
+          FilledButton.icon(
+            onPressed: () => Navigator.pop(ctx, 'apk'),
+            icon: const Icon(Icons.download_outlined),
+            label: const Text('下载 APK'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || (action != 'apk' && action != 'release')) return;
+    final apk = action == 'apk';
+    try {
+      final opened = await updateChannel.invokeMethod<bool>(
+        apk ? 'openApk' : 'openRelease',
+        {'url': (apk ? update.apkUrl : update.releaseUrl).toString()},
+      );
+      if (opened != true && mounted) notice('无法打开浏览器，请稍后重试');
+    } catch (_) {
+      if (mounted) notice('无法打开浏览器，请稍后重试');
+    }
+  }
+
+  Future<void> showAppAbout() async {
+    final update = availableUpdate;
+    final action = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('遥控 · LAN Remote'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('版本 ${installedVersion?.name ?? '未知'}'),
+            const SizedBox(height: 12),
+            const Text('基于开源 CyberRemote 协议，局域网直连。非 Apple 官方产品。'),
+            if (update != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                '已发现新版本 ${update.version}',
+                style: TextStyle(color: Theme.of(ctx).colorScheme.primary),
+              ),
+            ],
+            const SizedBox(height: 8),
+            const Text('版本检查仅访问 GitHub，不会上传配对或使用数据。'),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, 'license'),
+            child: const Text('开源许可'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, 'close'),
+            child: const Text('关闭'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, 'check'),
+            child: const Text('检查更新'),
+          ),
+          if (update != null)
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, 'update'),
+              child: const Text('查看更新'),
+            ),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    if (action == 'license') {
+      showLicensePage(
+        context: context,
+        applicationName: '遥控 · LAN Remote',
+        applicationVersion: installedVersion?.name,
+      );
+    } else if (action == 'check') {
+      unawaited(checkUpdate(manual: true));
+    } else if (action == 'update' && update != null) {
+      unawaited(showUpdate(update));
+    }
+  }
+
+  IconButton aboutButton({bool compact = false}) => IconButton(
+    tooltip: availableUpdate == null ? '关于' : '发现新版本',
+    onPressed: showAppAbout,
+    visualDensity: compact ? VisualDensity.compact : null,
+    icon: Badge(
+      isLabelVisible: availableUpdate != null,
+      child: Icon(Icons.info_outline, size: compact ? 19 : 24),
+    ),
+  );
 
   Future<bool> invoke(
     String method, [
@@ -435,39 +672,38 @@ class _RemoteHomeState extends State<RemoteHome> {
   }
 
   Widget label(String label, [String? detail]) => Row(
-        children: [
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w700,
-              color: colors.onSurfaceVariant,
-              letterSpacing: 1.1,
-            ),
-          ),
-          if (detail != null) ...[
-            const Spacer(),
-            Text(
-              detail,
-              style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
-            ),
-          ],
-        ],
-      );
+    children: [
+      Text(
+        label,
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w700,
+          color: colors.onSurfaceVariant,
+          letterSpacing: 1.1,
+        ),
+      ),
+      if (detail != null) ...[
+        const Spacer(),
+        Text(
+          detail,
+          style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
+        ),
+      ],
+    ],
+  );
 
   Widget card(
     Widget child, {
     EdgeInsetsGeometry padding = const EdgeInsets.all(16),
-  }) =>
-      Material(
-        color: colors.surface,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(24),
-          side: BorderSide(color: colors.outlineVariant.withValues(alpha: .6)),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: Padding(padding: padding, child: child),
-      );
+  }) => Material(
+    color: colors.surface,
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(24),
+      side: BorderSide(color: colors.outlineVariant.withValues(alpha: .6)),
+    ),
+    clipBehavior: Clip.antiAlias,
+    child: Padding(padding: padding, child: child),
+  );
 
   Widget iconButton(
     IconData icon,
@@ -475,73 +711,69 @@ class _RemoteHomeState extends State<RemoteHome> {
     VoidCallback? onTap, {
     VoidCallback? onLongPress,
     bool highlighted = false,
-  }) =>
-      Material(
-        color:
-            highlighted ? colors.primaryContainer : colors.surfaceContainerHigh,
-        borderRadius: BorderRadius.circular(18),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(18),
-          onTap: onTap,
-          onLongPress: onLongPress,
-          child: Semantics(
-            button: true,
-            label: label,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 4),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    icon,
-                    color: onTap == null
-                        ? colors.onSurface.withValues(alpha: .35)
-                        : colors.onSurface,
-                    size: 25,
-                  ),
-                  const SizedBox(height: 5),
-                  Text(
-                    label,
-                    textAlign: TextAlign.center,
-                    style:
-                        TextStyle(fontSize: 11, color: colors.onSurfaceVariant),
-                  ),
-                ],
+  }) => Material(
+    color: highlighted ? colors.primaryContainer : colors.surfaceContainerHigh,
+    borderRadius: BorderRadius.circular(18),
+    child: InkWell(
+      borderRadius: BorderRadius.circular(18),
+      onTap: onTap,
+      onLongPress: onLongPress,
+      child: Semantics(
+        button: true,
+        label: label,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 4),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                icon,
+                color: onTap == null
+                    ? colors.onSurface.withValues(alpha: .35)
+                    : colors.onSurface,
+                size: 25,
               ),
-            ),
+              const SizedBox(height: 5),
+              Text(
+                label,
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 11, color: colors.onSurfaceVariant),
+              ),
+            ],
           ),
         ),
-      );
+      ),
+    ),
+  );
 
   Widget statusPill(String title, bool online) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        decoration: BoxDecoration(
-          color: (online ? colors.primary : colors.onSurfaceVariant).withValues(
-            alpha: .1,
+    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+    decoration: BoxDecoration(
+      color: (online ? colors.primary : colors.onSurfaceVariant).withValues(
+        alpha: .1,
+      ),
+      borderRadius: BorderRadius.circular(24),
+    ),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        CircleAvatar(
+          radius: 4,
+          backgroundColor: online ? colors.primary : colors.onSurfaceVariant,
+        ),
+        const SizedBox(width: 6),
+        Text(
+          title,
+          style: TextStyle(
+            color: online ? colors.primary : colors.onSurfaceVariant,
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
           ),
-          borderRadius: BorderRadius.circular(24),
         ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            CircleAvatar(
-              radius: 4,
-              backgroundColor:
-                  online ? colors.primary : colors.onSurfaceVariant,
-            ),
-            const SizedBox(width: 6),
-            Text(
-              title,
-              style: TextStyle(
-                color: online ? colors.primary : colors.onSurfaceVariant,
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ],
-        ),
-      );
+      ],
+    ),
+  );
 
   Widget devicePage() {
     final list = (state['devices'] as List?) ?? [];
@@ -551,9 +783,7 @@ class _RemoteHomeState extends State<RemoteHome> {
       children: [
         Text(
           '发现设备',
-          style: Theme.of(context)
-              .textTheme
-              .headlineMedium
+          style: Theme.of(context).textTheme.headlineMedium
               ?.copyWith(fontWeight: FontWeight.w700),
         ),
         const SizedBox(height: 6),
@@ -583,8 +813,8 @@ class _RemoteHomeState extends State<RemoteHome> {
                 scanning
                     ? '正在寻找 Apple TV'
                     : list.isEmpty
-                        ? '附近暂无设备'
-                        : '选择要控制的电视',
+                    ? '附近暂无设备'
+                    : '选择要控制的电视',
                 style: const TextStyle(
                   fontWeight: FontWeight.w700,
                   fontSize: 17,
@@ -674,9 +904,7 @@ class _RemoteHomeState extends State<RemoteHome> {
         Text(
           '配对 ${state['activeName'] ?? 'Apple TV'}',
           textAlign: TextAlign.center,
-          style: Theme.of(context)
-              .textTheme
-              .headlineSmall
+          style: Theme.of(context).textTheme.headlineSmall
               ?.copyWith(fontWeight: FontWeight.w700),
         ),
         const SizedBox(height: 10),
@@ -736,98 +964,98 @@ class _RemoteHomeState extends State<RemoteHome> {
   }
 
   Widget miniKeys() => Row(
-        children: [
-          Expanded(
-            child: iconButton(
-              Icons.keyboard_arrow_left,
-              '左',
-              connected ? () => key('Left') : null,
-            ),
-          ),
-          const SizedBox(width: 6),
-          Expanded(
-            child: iconButton(
-              Icons.keyboard_arrow_up,
-              '上',
-              connected ? () => key('Up') : null,
-            ),
-          ),
-          const SizedBox(width: 6),
-          Expanded(
-            child: iconButton(
-              Icons.keyboard_arrow_down,
-              '下',
-              connected ? () => key('Down') : null,
-            ),
-          ),
-          const SizedBox(width: 6),
-          Expanded(
-            child: iconButton(
-              Icons.keyboard_arrow_right,
-              '右',
-              connected ? () => key('Right') : null,
-            ),
-          ),
-          const SizedBox(width: 6),
-          Expanded(
-            child: iconButton(
-              Icons.keyboard_return_rounded,
-              '提交',
-              connected ? submitText : null,
-              highlighted: true,
-            ),
-          ),
-        ],
-      );
+    children: [
+      Expanded(
+        child: iconButton(
+          Icons.keyboard_arrow_left,
+          '左',
+          connected ? () => key('Left') : null,
+        ),
+      ),
+      const SizedBox(width: 6),
+      Expanded(
+        child: iconButton(
+          Icons.keyboard_arrow_up,
+          '上',
+          connected ? () => key('Up') : null,
+        ),
+      ),
+      const SizedBox(width: 6),
+      Expanded(
+        child: iconButton(
+          Icons.keyboard_arrow_down,
+          '下',
+          connected ? () => key('Down') : null,
+        ),
+      ),
+      const SizedBox(width: 6),
+      Expanded(
+        child: iconButton(
+          Icons.keyboard_arrow_right,
+          '右',
+          connected ? () => key('Right') : null,
+        ),
+      ),
+      const SizedBox(width: 6),
+      Expanded(
+        child: iconButton(
+          Icons.keyboard_return_rounded,
+          '提交',
+          connected ? submitText : null,
+          highlighted: true,
+        ),
+      ),
+    ],
+  );
 
   Widget keyboardPanel() => card(
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+    Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
           children: [
-            Row(
-              children: [
-                Icon(Icons.keyboard, size: 19, color: colors.primary),
-                const SizedBox(width: 8),
-                const Expanded(
-                  child: Text(
-                    '电视文字输入',
-                    style: TextStyle(fontWeight: FontWeight.w700),
-                  ),
-                ),
-                IconButton(
-                  icon: const Icon(Icons.keyboard_hide_outlined),
-                  tooltip: '隐藏键盘',
-                  onPressed: () {
-                    keyboardFocus.unfocus();
-                    setState(() => showKeyboard = false);
-                  },
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: text,
-              focusNode: keyboardFocus,
-              enabled: tvFocused,
-              autocorrect: false,
-              enableSuggestions: true,
-              textInputAction: TextInputAction.done,
-              decoration: const InputDecoration(
-                hintText: '直接在手机输入中文…',
-                prefixIcon: Icon(Icons.edit_outlined),
+            Icon(Icons.keyboard, size: 19, color: colors.primary),
+            const SizedBox(width: 8),
+            const Expanded(
+              child: Text(
+                '电视文字输入',
+                style: TextStyle(fontWeight: FontWeight.w700),
               ),
-              onSubmitted: (_) => submitText(),
             ),
-            const SizedBox(height: 10),
-            miniKeys(),
-            const SizedBox(height: 8),
-            Text(
-              '提交键发送电视的回车/下一项，不再模拟遥控器确认。',
-              style: TextStyle(fontSize: 11, color: colors.onSurfaceVariant),
+            IconButton(
+              icon: const Icon(Icons.keyboard_hide_outlined),
+              tooltip: '隐藏键盘',
+              onPressed: () {
+                keyboardFocus.unfocus();
+                setState(() => showKeyboard = false);
+              },
             ),
           ],
         ),
-      );
+        const SizedBox(height: 8),
+        TextField(
+          controller: text,
+          focusNode: keyboardFocus,
+          enabled: tvFocused,
+          autocorrect: false,
+          enableSuggestions: true,
+          textInputAction: TextInputAction.done,
+          decoration: const InputDecoration(
+            hintText: '直接在手机输入中文…',
+            prefixIcon: Icon(Icons.edit_outlined),
+          ),
+          onSubmitted: (_) => submitText(),
+        ),
+        const SizedBox(height: 10),
+        miniKeys(),
+        const SizedBox(height: 8),
+        Text(
+          '提交键发送电视的回车/下一项，不再模拟遥控器确认。',
+          style: TextStyle(fontSize: 11, color: colors.onSurfaceVariant),
+        ),
+      ],
+    ),
+  );
 
   Widget remotePage() {
     final status = state['connection']?.toString();
@@ -910,7 +1138,7 @@ class _RemoteHomeState extends State<RemoteHome> {
                                             color: connected
                                                 ? const Color(0xff30b768)
                                                 : colors.onSurfaceVariant
-                                                    .withValues(alpha: .6),
+                                                      .withValues(alpha: .6),
                                           ),
                                         ),
                                         const SizedBox(width: 5),
@@ -919,8 +1147,8 @@ class _RemoteHomeState extends State<RemoteHome> {
                                             connected
                                                 ? '已连接'
                                                 : status == 'connecting'
-                                                    ? '正在连接'
-                                                    : '未连接',
+                                                ? '正在连接'
+                                                : '未连接',
                                             overflow: TextOverflow.ellipsis,
                                             style: TextStyle(
                                               fontSize: 11,
@@ -1016,14 +1244,11 @@ class _RemoteHomeState extends State<RemoteHome> {
                               enabled: connected,
                               onTap: tap,
                               onHold: () => key('Select', hold: true),
-                              send: (phase, x, y) => invoke(
-                                  'touch',
-                                  {
-                                    'phase': phase,
-                                    'x': x,
-                                    'y': y,
-                                  },
-                                  false),
+                              send: (phase, x, y) => invoke('touch', {
+                                'phase': phase,
+                                'x': x,
+                                'y': y,
+                              }, false),
                             )
                           : Center(
                               child: _DirectionPad(
@@ -1102,8 +1327,9 @@ class _RemoteHomeState extends State<RemoteHome> {
                     icon: Icons.chevron_left_rounded,
                     label: '返回',
                     onTap: connected ? () => key('Menu') : null,
-                    onLongPress:
-                        connected ? () => key('Menu', hold: true) : null,
+                    onLongPress: connected
+                        ? () => key('Menu', hold: true)
+                        : null,
                     emphasis: true,
                   ),
                   _RemoteButton(
@@ -1111,8 +1337,9 @@ class _RemoteHomeState extends State<RemoteHome> {
                     icon: Icons.tv_rounded,
                     label: '主屏',
                     onTap: connected ? () => key('Home') : null,
-                    onLongPress:
-                        connected ? () => key('Home', hold: true) : null,
+                    onLongPress: connected
+                        ? () => key('Home', hold: true)
+                        : null,
                   ),
                 ],
               ),
@@ -1179,6 +1406,7 @@ class _RemoteHomeState extends State<RemoteHome> {
                     onPressed: connected ? appList : null,
                     child: const Text('打开电视应用'),
                   ),
+                  aboutButton(compact: true),
                 ],
               ),
             ],
@@ -1245,18 +1473,7 @@ class _RemoteHomeState extends State<RemoteHome> {
                   tooltip: '切换主题',
                   onPressed: widget.toggleTheme,
                 ),
-                IconButton(
-                  icon: const Icon(Icons.info_outline),
-                  tooltip: '关于',
-                  onPressed: () => showAboutDialog(
-                    context: context,
-                    applicationName: '遥控 · LAN Remote',
-                    applicationVersion: '0.2.0 测试版',
-                    children: const [
-                      Text('基于开源 CyberRemote 协议，局域网直连。非 Apple 官方产品。'),
-                    ],
-                  ),
-                ),
+                aboutButton(),
                 const SizedBox(width: 6),
               ],
             ),
@@ -1268,8 +1485,8 @@ class _RemoteHomeState extends State<RemoteHome> {
             child: stage == 'pairing'
                 ? pairingPage()
                 : stage == 'remote'
-                    ? remotePage()
-                    : devicePage(),
+                ? remotePage()
+                : devicePage(),
           ),
         ],
       ),
@@ -1280,6 +1497,7 @@ class _RemoteHomeState extends State<RemoteHome> {
   void dispose() {
     subscription.cancel();
     textTimer?.cancel();
+    updateTimer?.cancel();
     pin.dispose();
     text.dispose();
     keyboardFocus.dispose();
@@ -1315,8 +1533,9 @@ class _TouchSurfaceState extends State<TouchSurface> {
   final watch = Stopwatch();
   int lastEmission = 0;
   void emit(String phase, Offset position) {
-    final x =
-        ((position.dx / math.max(size.width, 1)) * 1000).clamp(0, 1000).round();
+    final x = ((position.dx / math.max(size.width, 1)) * 1000)
+        .clamp(0, 1000)
+        .round();
     final y = ((position.dy / math.max(size.height, 1)) * 1000)
         .clamp(0, 1000)
         .round();
@@ -1349,6 +1568,11 @@ class _TouchSurfaceState extends State<TouchSurface> {
       longPress?.cancel();
       dragging = true;
       emit('Press', start!);
+      // Always deliver the first movement, even for sub-16ms fast swipes.
+      // Throttle subsequent moves only; Press and Release alone may drop a drag.
+      lastEmission = watch.elapsedMilliseconds;
+      emit('Hold', last);
+      return;
     }
     final now = watch.elapsedMilliseconds;
     if (dragging && now - lastEmission >= 16) {
@@ -1363,7 +1587,8 @@ class _TouchSurfaceState extends State<TouchSurface> {
     watch.stop();
     if (dragging)
       emit('Release', cancelled ? last : e.localPosition);
-    else if (!held && !cancelled) widget.onTap();
+    else if (!held && !cancelled)
+      widget.onTap();
     pointer = null;
     start = null;
     dragging = false;
@@ -1492,13 +1717,13 @@ class _DirectionPad extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     Widget button(IconData icon, String name) => IconButton(
-          icon: Icon(icon),
-          onPressed: enabled ? () => onKey(name) : null,
-          style: IconButton.styleFrom(
-            backgroundColor: scheme.surfaceContainerHigh,
-            minimumSize: const Size(55, 55),
-          ),
-        );
+      icon: Icon(icon),
+      onPressed: enabled ? () => onKey(name) : null,
+      style: IconButton.styleFrom(
+        backgroundColor: scheme.surfaceContainerHigh,
+        minimumSize: const Size(55, 55),
+      ),
+    );
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -1802,8 +2027,8 @@ class _SoftControl extends StatelessWidget {
     final bg = dark
         ? [const Color(0xff3a4251), const Color(0xff202632)]
         : emphasis
-            ? [Colors.white, const Color(0xffdfe8f1)]
-            : [Colors.white, const Color(0xffe4eaf1)];
+        ? [Colors.white, const Color(0xffdfe8f1)]
+        : [Colors.white, const Color(0xffe4eaf1)];
     return Tooltip(
       message: tooltip,
       child: Semantics(
@@ -1881,26 +2106,26 @@ class _RemoteButton extends StatelessWidget {
   final bool emphasis;
   @override
   Widget build(BuildContext context) => Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          _SoftControl(
-            diameter: diameter,
-            icon: icon,
-            tooltip: label,
-            onTap: onTap,
-            onHold: onLongPress,
-            emphasis: emphasis,
-          ),
-          const SizedBox(height: 6),
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 11,
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
-            ),
-          ),
-        ],
-      );
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      _SoftControl(
+        diameter: diameter,
+        icon: icon,
+        tooltip: label,
+        onTap: onTap,
+        onHold: onLongPress,
+        emphasis: emphasis,
+      ),
+      const SizedBox(height: 6),
+      Text(
+        label,
+        style: TextStyle(
+          fontSize: 11,
+          color: Theme.of(context).colorScheme.onSurfaceVariant,
+        ),
+      ),
+    ],
+  );
 }
 
 class _ToolIcon extends StatelessWidget {
@@ -1910,12 +2135,12 @@ class _ToolIcon extends StatelessWidget {
   final VoidCallback? onTap;
   @override
   Widget build(BuildContext context) => IconButton(
-        tooltip: tooltip,
-        onPressed: onTap,
-        icon: Icon(icon, size: 24),
-        color: Theme.of(context).colorScheme.onSurfaceVariant,
-        visualDensity: VisualDensity.compact,
-      );
+    tooltip: tooltip,
+    onPressed: onTap,
+    icon: Icon(icon, size: 24),
+    color: Theme.of(context).colorScheme.onSurfaceVariant,
+    visualDensity: VisualDensity.compact,
+  );
 }
 
 class _VolumeControl extends StatelessWidget {
@@ -1931,35 +2156,34 @@ class _VolumeControl extends StatelessWidget {
   final VoidCallback? onHold;
   @override
   Widget build(BuildContext context) => Material(
-        color: Colors.transparent,
-        borderRadius: BorderRadius.circular(24),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(24),
-          onTap: onTap,
-          onLongPress: onHold,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 11),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(
-                  icon,
-                  size: 24,
-                  color: onTap == null
-                      ? Theme.of(context).disabledColor
-                      : Theme.of(context).colorScheme.onSurface,
-                ),
-                const SizedBox(width: 7),
-                Text(
-                  label,
-                  style: const TextStyle(
-                      fontSize: 12, fontWeight: FontWeight.w600),
-                ),
-              ],
+    color: Colors.transparent,
+    borderRadius: BorderRadius.circular(24),
+    child: InkWell(
+      borderRadius: BorderRadius.circular(24),
+      onTap: onTap,
+      onLongPress: onHold,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 11),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(
+              icon,
+              size: 24,
+              color: onTap == null
+                  ? Theme.of(context).disabledColor
+                  : Theme.of(context).colorScheme.onSurface,
             ),
-          ),
+            const SizedBox(width: 7),
+            Text(
+              label,
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+            ),
+          ],
         ),
-      );
+      ),
+    ),
+  );
 }
 
 class _AppIcon extends StatelessWidget {
@@ -2065,18 +2289,18 @@ class _AppIcon extends StatelessWidget {
                   child: CustomPaint(painter: _PhotoPetals()),
                 )
               : word != null
-                  ? Text(
-                      word,
-                      style: TextStyle(
-                        color: has('netflix')
-                            ? const Color(0xffe84150)
-                            : Colors.white,
-                        fontSize: word.length > 1 ? 21 : 28,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: -1,
-                      ),
-                    )
-                  : Icon(icon, size: 30, color: Colors.white),
+              ? Text(
+                  word,
+                  style: TextStyle(
+                    color: has('netflix')
+                        ? const Color(0xffe84150)
+                        : Colors.white,
+                    fontSize: word.length > 1 ? 21 : 28,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -1,
+                  ),
+                )
+              : Icon(icon, size: 30, color: Colors.white),
         ),
       ),
     );

@@ -18,3 +18,8 @@ android/key.properties
 *.apk
 *.aab
 .idea/
+# CI artifacts and local test output
+ci-out/
+release-out/
+__pycache__/
+*.pyc

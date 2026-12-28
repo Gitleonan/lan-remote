@@ -1,0 +1,13 @@
+name: Setup Flutter and Android
+description: Install the pinned LAN Remote Android toolchain on a GitHub-hosted Ubuntu runner
+runs:
+  using: composite
+  steps:
+    - name: Setup JDK 21
+      uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+      with:
+        distribution: temurin
+        java-version: '21'
+    - name: Setup Flutter 3.50.4 and Android SDK 36
+      shell: bash
+      run: bash scripts/ci/setup-android.sh

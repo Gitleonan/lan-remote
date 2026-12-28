@@ -8,3 +8,10 @@
 - Test certificate SHA-256: 8e91068255ce8c44e3c12a54d8f69a8b8e43bf9c419f65b55b57a82ab1cade8d. Retain the same private test signing keystore for future updates; not included in source.
 - Real Apple TV testing: v0.1.0 passed household user trial. v0.2.0 changes still require household verification.
 - Android emulator: prior software-emulator attempt could not confirm boot; cloud lacks KVM acceleration. UI tests simulate native events, not a fully running Android VM.
+
+# v0.3.0 development checkpoint (2026-12-28, before release tag)
+- Flutter 3.50.4 / Dart 3.14.4: 20 widget and unit tests passed (7 existing, 13 update checks and UI tests).
+- Flutter analyze: no error/warning; 3 Material umbrella-import deprecation infos. Do not mix migration into this release.
+- Workflow lint and shell syntax checks pass; 4 Python release-metadata tests pass.
+- Full Android CI build and protocol regression are still pending at this checkpoint. Local Gradle bootstrap could not reach the distribution service through the restricted cloud network; check GitHub Actions for the actual build result.
+- Update endpoint validation is exercised against synthetic Release/manifest responses. No real Apple TV or install-over-existing-version test has been confirmed for this checkpoint.
