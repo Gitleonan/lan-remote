@@ -13,5 +13,6 @@
 - Flutter 3.50.4 / Dart 3.14.4: 20 widget and unit tests passed (7 existing, 13 update checks and UI tests).
 - Flutter analyze: no error/warning; 3 Material umbrella-import deprecation infos. Do not mix migration into this release.
 - Workflow lint and shell syntax checks pass; 4 Python release-metadata tests pass.
-- Full Android CI build and protocol regression are still pending at this checkpoint. Local Gradle bootstrap could not reach the distribution service through the restricted cloud network; check GitHub Actions for the actual build result.
+- Main CI run [52209972319](https://github.com/Gitleonan/lan-remote/actions/runs/52209972319) succeeded: release metadata tests, Flutter analysis/tests, Kotlin protocol tests, ARM64 DEV APK build, archive/alignment/package/version/signature verification and artifact upload. This run used a temporary DEV signing identity; only the stable tag pipeline verifies the original signing certificate.
 - Update endpoint validation is exercised against synthetic Release/manifest responses. No real Apple TV or install-over-existing-version test has been confirmed for this checkpoint.
+- New model-generated launcher artwork has been reviewed with square and circular previews; Android density-specific mipmaps plus common adaptive icon descriptors are generated. The icon commit requires its own successful CI run before tagging.
