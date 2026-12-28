@@ -43,8 +43,10 @@ jobs:
           else
             python3 scripts/ci/release-meta.py validate --github-output "$GITHUB_OUTPUT"
           fi
-      - name: Release metadata tests
-        run: PYTHONDONTWRITEBYTECODE=1 python3 scripts/ci/test-release-meta.py
+      - name: Verify launcher vectors and release metadata
+        run: |
+          python3 scripts/generate-launcher.py --check
+          PYTHONDONTWRITEBYTECODE=1 python3 scripts/ci/test-release-meta.py
       - uses: ./.github/actions/setup-android
       - name: Restore locked Flutter packages
         run: flutter pub get --enforce-lockfile

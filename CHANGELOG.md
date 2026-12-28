@@ -2,7 +2,7 @@
 
 ## 0.3.0
 
-- 通过生图模型重新设计银钛遥控器图标，适配圆形及方形 Android 启动器。
+- 冰川银拟物矢量遥控器图标，原生 Android 自适应图标，适配圆形及方形启动器。
 - GitHub Actions 持续集成：main 推送触发分析、测试和构建；稳定 tag 验证版本号、签名及 APK，生成 GitHub Release。
 - App 内版本检查：读取 GitHub Release 的更新清单，发现新版本后由用户主动确认下载；网络不可用不会阻断遥控。
 - 补充 README、AI 开发入口 AGENTS.md 以及架构、发布和维护说明。

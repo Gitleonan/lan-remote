@@ -15,4 +15,4 @@
 - Workflow lint and shell syntax checks pass; 4 Python release-metadata tests pass.
 - Main CI run [52209972319](https://github.com/Gitleonan/lan-remote/actions/runs/52209972319) succeeded: release metadata tests, Flutter analysis/tests, Kotlin protocol tests, ARM64 DEV APK build, archive/alignment/package/version/signature verification and artifact upload. This run used a temporary DEV signing identity; only the stable tag pipeline verifies the original signing certificate.
 - Update endpoint validation is exercised against synthetic Release/manifest responses. No real Apple TV or install-over-existing-version test has been confirmed for this checkpoint.
-- New model-generated launcher artwork has been reviewed with square and circular previews; Android density-specific mipmaps plus common adaptive icon descriptors are generated. The icon commit requires its own successful CI run before tagging.
+- The approved Frost launcher artwork is an editable SVG. Android uses matching native vector foreground and background layers, with square and circular adaptive masks; no raster launcher assets. The latest icon commit requires its own successful CI run before tagging.

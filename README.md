@@ -3,14 +3,14 @@
 面向 Apple TV 的独立 Flutter 遥控器。核心通信来自 MIT 开源 CyberRemote，
 没有自建云端服务、强制账号、广告或联网遥测。版本检查与 APK 发布走 GitHub Releases，局域网遥控不依赖互联网。
 
-<img src="docs/assets/launcher-art.jpg" alt="LAN Remote 遥控器图标" width="128" />
+<img src="docs/assets/launcher-icon.svg" alt="LAN Remote 遥控器图标" width="128" />
 
 ## 功能
 - 局域网发现、电视 4 位 PIN 配对，密钥仅保存在 Android Keystore 加密的本地存储。
 - 触控板、方向键、点击、长按、主屏、播放/暂停、音量、休眠/唤醒。
 - 电视输入框聚焦时同步手机输入法（中文、emoji、系统语音听写）。
 - 应用清单、内置系统应用图标与快捷启动。记忆上次设备，打开 App 自动重连，电视端口变化时重新发现。
-- 全新银钛质感启动图标，适配圆形及方形桌面图标。
+- 冰川银拟物矢量启动图标，SVG 源稿与 Android 原生矢量自适应图标，支持圆形及方形桌面图标。
 - 默认浅色、渐变玻璃界面，触控布局接近 iPhone 遥控器；可切换深色并记忆选择。
 - 独立回车/提交键，通过 RTI 发送换行，而非模拟遥控 Select；切换输入框时自动刷新文本。
 
@@ -32,6 +32,8 @@ flutter build apk --release --target-platform android-arm64
 APK 路径 build/app/outputs/flutter-apk/app-release.apk。测试更新必须复用同一个测试签名，不要将签名文件提交到源码。
 Android 8.0 (API 26) 起；目标及编译 SDK 见 android/app/build.gradle.kts。
 新版 Android 的局域网权限要求变化，若目标 SDK 37+ 需适配 ACCESS_LOCAL_NETWORK。
+
+图标源文件：`docs/assets/launcher-icon.svg`。修改矢量设计后执行 `python3 scripts/generate-launcher.py`，并用 `--check` 校验 Android 矢量资源是否同步。
 
 ## CI/CD 自动发版
 

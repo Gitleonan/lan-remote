@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-label="LAN Remote Frost">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#FFFFFF"/><stop offset=".49" stop-color="#EEF3FB"/><stop offset="1" stop-color="#CCD9EC"/></linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#FFFFFF"/><stop offset=".32" stop-color="#EEF4FA"/><stop offset=".65" stop-color="#AAB9CF"/><stop offset="1" stop-color="#889BB7"/></linearGradient>
+    <linearGradient id="body" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#FFFFFF"/><stop offset=".37" stop-color="#F5F8FD"/><stop offset=".72" stop-color="#E0E7F1"/><stop offset="1" stop-color="#C8D2E1"/></linearGradient>
+    <linearGradient id="padrim" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#151E30"/><stop offset="1" stop-color="#64738B"/></linearGradient>
+    <linearGradient id="pad" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#53637C"/><stop offset=".49" stop-color="#29354D"/><stop offset="1" stop-color="#111C30"/></linearGradient>
+    <linearGradient id="center" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#566880"/><stop offset="1" stop-color="#27354D"/></linearGradient>
+    <linearGradient id="key" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#FFFFFF"/><stop offset="1" stop-color="#D1DCEB"/></linearGradient>
+    <radialGradient id="halo"><stop stop-color="#FFFFFF" stop-opacity=".88"/><stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/></radialGradient>
+  </defs>
+  <rect x="0" y="0" width="256" height="256" rx="57" fill="url(#tile)"/>
+  <rect x="1" y="1" width="254" height="254" rx="56" fill="none" stroke="#FFFFFF" stroke-opacity=".6" stroke-width="2"/>
+  <circle cx="84" cy="65" r="107" fill="url(#halo)"/>
+  <g transform="rotate(-9 128 128)">
+    <!-- Layered vector shadows, deliberately crisper than a photographic render -->
+    <rect x="86" y="54" width="94" height="164" rx="36" fill="#607597" opacity=".065"/>
+    <rect x="84" y="52" width="94" height="164" rx="35" fill="#627895" opacity=".12"/>
+    <rect x="82" y="48" width="94" height="164" rx="35" fill="#8394AE" opacity=".24"/>
+    <!-- Machined monolithic shell -->
+    <rect x="78" y="40" width="100" height="173" rx="36" fill="#8A9DB8"/>
+    <rect x="78" y="38" width="100" height="172" rx="36" fill="url(#rim)"/>
+    <rect x="82" y="42" width="92" height="164" rx="33" fill="url(#body)"/>
+    <path d="M112 43H144Q171 43 173 70" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" opacity=".95"/>
+    <!-- Oversized circular touch surface, a recognizable symbol first -->
+    <circle cx="128" cy="93" r="39" fill="#FFFFFF" opacity=".88"/>
+    <circle cx="128" cy="92" r="37" fill="url(#padrim)"/>
+    <circle cx="128" cy="92" r="34.5" fill="url(#pad)"/>
+    <circle cx="128" cy="93" r="21" fill="#121D2F" stroke="#72829B" stroke-width="1.3"/>
+    <circle cx="128" cy="92" r="18.3" fill="url(#center)"/>
+    <path d="M122 87Q128 82 134 87" fill="none" stroke="#B5C8DF" stroke-opacity=".42" stroke-width="1.5" stroke-linecap="round"/>
+    <path d="M124 63L128 59L132 63M157 88L161 92L157 96M124 121L128 125L132 121M99 88L95 92L99 96" fill="none" stroke="#E9F1FF" stroke-opacity=".83" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <!-- Compact, tactile sculpted controls -->
+    <circle cx="105" cy="150" r="15" fill="#BAC8DB"/>
+    <circle cx="151" cy="150" r="15" fill="#BAC8DB"/>
+    <circle cx="105" cy="148.5" r="14" fill="url(#key)" stroke="#F8FAFE" stroke-width="1"/>
+    <circle cx="151" cy="148.5" r="14" fill="url(#key)" stroke="#F8FAFE" stroke-width="1"/>
+    <path d="M108 144L103 148.5L108 153" fill="none" stroke="#53647E" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M146 149L151 144L156 149V154H146Z" fill="none" stroke="#53647E" stroke-width="2.2" stroke-linejoin="round"/>
+    <rect x="105" y="172" width="46" height="18" rx="9" fill="#B7C5D9"/>
+    <rect x="106" y="170" width="44" height="18" rx="9" fill="url(#key)" stroke="#F8FAFE" stroke-width="1"/>
+    <path d="M121 175L128 179L121 183Z" fill="#52647F"/><path d="M132 175V183M136 175V183" stroke="#52647F" stroke-width="2.1" stroke-linecap="round"/>
+  </g>
+</svg>
