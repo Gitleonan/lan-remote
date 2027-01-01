@@ -1,9 +1,18 @@
 package cn.leo.lanremote
 
+import android.Manifest
+import android.app.NotificationManager
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
 import android.view.KeyEvent
+import android.view.WindowInsetsController
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
@@ -12,6 +21,73 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     private var sink: EventChannel.EventSink? = null
     private var remote: RemoteController? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // Edge-to-edge: the Flutter gradient fills the status/navigation bars.
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(false)
+            window.statusBarColor = Color.TRANSPARENT
+            window.navigationBarColor = Color.TRANSPARENT
+            window.insetsController?.setSystemBarsAppearance(
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+            )
+        }
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 0x4c52)
+        }
+    }
+
+    private fun notificationStatus(): Map<String, Any> {
+        val granted = Build.VERSION.SDK_INT < 33 ||
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        val manager = getSystemService(NotificationManager::class.java)
+        val power = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        return mapOf(
+            "granted" to granted,
+            "enabled" to (manager?.areNotificationsEnabled() ?: false),
+            "xiaomi" to RemoteStatusNotifier.isXiaomi(),
+            "batteryUnrestricted" to
+                (power?.isIgnoringBatteryOptimizations(packageName) ?: false),
+        )
+    }
+
+    private fun openNotificationSettings(): Boolean = try {
+        startActivity(
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, packageName),
+        )
+        true
+    } catch (_: Exception) { false }
+
+    private fun openBatterySettings(): Boolean {
+        // Xiaomi: jump to the app's battery page in Security Center when
+        // available; otherwise the system battery-optimization list.
+        val attempts = listOf(
+            Intent().setClassName(
+                "com.miui.securitycenter",
+                "com.miui.powercenter.legacypowerrank.PowerDetailActivity",
+            ).putExtra("package_name", packageName),
+            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                .setData(Uri.parse("package:$packageName")),
+        )
+        for (intent in attempts) {
+            try {
+                startActivity(intent)
+                return true
+            } catch (_: Exception) {
+            }
+        }
+        return false
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -53,6 +129,10 @@ class MainActivity : FlutterActivity() {
                     "text" -> controller.sendText(call.argument<String>("text") ?: "")
                     "submitText" -> controller.submitText(call.argument<String>("text") ?: "", call.argument<Boolean>("replace") ?: false)
                     "setTheme" -> { controller.setTheme(call.argument<Boolean>("dark") ?: false); true }
+                    "setTouchMode" -> { controller.setTouchMode(call.argument<Boolean>("touch") ?: true); true }
+                    "notificationStatus" -> notificationStatus()
+                    "openNotificationSettings" -> openNotificationSettings()
+                    "openBatterySettings" -> openBatterySettings()
                     "mute" -> controller.toggleMute()
                     "skip" -> controller.skip(call.argument<Int>("seconds") ?: 0)
                     "loadApps" -> controller.loadApps()

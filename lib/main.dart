@@ -10,6 +10,17 @@ import 'update_service.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  // Full-screen edge-to-edge: the gradient runs under the status and
+  // gesture bars; SafeArea keeps controls clear of cutouts.
+  SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+  SystemChrome.setSystemUIOverlayStyle(
+    const SystemUiOverlayStyle(
+      statusBarColor: Colors.transparent,
+      systemNavigationBarColor: Colors.transparent,
+      statusBarIconBrightness: Brightness.dark,
+      systemNavigationBarIconBrightness: Brightness.dark,
+    ),
+  );
   LicenseRegistry.addLicense(() async* {
     yield LicenseEntryWithLineBreaks([
       'CyberRemote',
@@ -51,9 +62,8 @@ class _LanRemoteState extends State<LanRemote> {
         brightness: brightness,
         colorScheme: scheme,
         useMaterial3: true,
-        scaffoldBackgroundColor: dark
-            ? const Color(0xff121318)
-            : const Color(0xffe9eff6),
+        scaffoldBackgroundColor:
+            dark ? const Color(0xff121318) : const Color(0xffe9eff6),
         splashFactory: InkRipple.splashFactory,
         inputDecorationTheme: InputDecorationTheme(
           filled: true,
@@ -78,9 +88,8 @@ class _LanRemoteState extends State<LanRemote> {
           final dark = mode != ThemeMode.dark;
           setState(() => mode = dark ? ThemeMode.dark : ThemeMode.light);
           unawaited(
-            control
-                .invokeMethod<void>('setTheme', {'dark': dark})
-                .catchError((_) {}),
+            control.invokeMethod<void>(
+                'setTheme', {'dark': dark}).catchError((_) {}),
           );
         },
         onTheme: (dark) {
@@ -131,6 +140,8 @@ class _RemoteHomeState extends State<RemoteHome> {
   int focusGeneration = -1;
   int noticeRevision = 0;
   bool submittingText = false;
+  bool guideDismissed = false;
+  Map<String, dynamic>? notifStatus;
   String stage = 'devices';
 
   bool get connected => state['connection'] == 'connected';
@@ -152,6 +163,7 @@ class _RemoteHomeState extends State<RemoteHome> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         invoke('scan', {'auto': true});
+        unawaited(refreshNotifStatus());
         unawaited(prepareUpdateCheck());
       }
     });
@@ -165,8 +177,7 @@ class _RemoteHomeState extends State<RemoteHome> {
       if (data == null ||
           data['name'] is! String ||
           data['code'] is! int ||
-          data['arm64'] is! bool)
-        return null;
+          data['arm64'] is! bool) return null;
       return InstalledVersion(
         data['name'] as String,
         data['code'] as int,
@@ -364,14 +375,14 @@ class _RemoteHomeState extends State<RemoteHome> {
   }
 
   IconButton aboutButton({bool compact = false}) => IconButton(
-    tooltip: availableUpdate == null ? '关于' : '发现新版本',
-    onPressed: showAppAbout,
-    visualDensity: compact ? VisualDensity.compact : null,
-    icon: Badge(
-      isLabelVisible: availableUpdate != null,
-      child: Icon(Icons.info_outline, size: compact ? 19 : 24),
-    ),
-  );
+        tooltip: availableUpdate == null ? '关于' : '发现新版本',
+        onPressed: showAppAbout,
+        visualDensity: compact ? VisualDensity.compact : null,
+        icon: Badge(
+          isLabelVisible: availableUpdate != null,
+          child: Icon(Icons.info_outline, size: compact ? 19 : 24),
+        ),
+      );
 
   Future<bool> invoke(
     String method, [
@@ -417,6 +428,9 @@ class _RemoteHomeState extends State<RemoteHome> {
       }
     });
     if (next['darkTheme'] is bool) widget.onTheme(next['darkTheme'] as bool);
+    if (next['touchMode'] is bool && next['touchMode'] != touchMode) {
+      setState(() => touchMode = next['touchMode'] as bool);
+    }
     final newNotice = (next['noticeRevision'] as num?)?.toInt() ?? 0;
     if (newNotice != noticeRevision && next['notice'] != null) {
       noticeRevision = newNotice;
@@ -509,6 +523,93 @@ class _RemoteHomeState extends State<RemoteHome> {
       keyboardFocus.unfocus();
       setState(() => showKeyboard = false);
     }
+  }
+
+  Future<void> refreshNotifStatus() async {
+    try {
+      final data = await control.invokeMapMethod<String, dynamic>(
+        'notificationStatus',
+      );
+      if (mounted && data != null) setState(() => notifStatus = data);
+    } catch (_) {}
+  }
+
+  bool get needsGuide {
+    final n = notifStatus;
+    if (n == null || guideDismissed) return false;
+    return n['granted'] != true ||
+        n['enabled'] != true ||
+        n['batteryUnrestricted'] != true;
+  }
+
+  Widget guideBanner() {
+    final n = notifStatus!;
+    final xiaomi = n['xiaomi'] == true;
+    return _GlassSurface(
+      radius: 24,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.notifications_active_outlined,
+                  size: 19, color: colors.primary),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  xiaomi ? '开启超级岛与后台保活' : '开启后台保活通知',
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+              ),
+              IconButton(
+                tooltip: '关闭引导',
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.close, size: 18),
+                onPressed: () => setState(() => guideDismissed = true),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            xiaomi
+                ? '允许通知后，切到后台时超级岛会显示「电视 · 已连接」，点岛即可回到遥控；'
+                    '再把本应用的省电策略设为「无限制」，后台连接才不会被系统断开。'
+                : '允许通知并把省电策略设为「无限制」后，切到后台连接会保持，'
+                    '通知栏显示状态，点按即可回到遥控。',
+            style: TextStyle(fontSize: 12.5, color: colors.onSurfaceVariant),
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            children: [
+              if (n['granted'] != true || n['enabled'] != true)
+                FilledButton.tonal(
+                  onPressed: () async {
+                    haptic();
+                    await invoke('openNotificationSettings', null, false);
+                  },
+                  child: const Text('开通知权限'),
+                ),
+              if (n['batteryUnrestricted'] != true)
+                FilledButton.tonal(
+                  onPressed: () async {
+                    haptic();
+                    await invoke('openBatterySettings', null, false);
+                  },
+                  child: const Text('省电设为无限制'),
+                ),
+              TextButton(
+                onPressed: () async {
+                  haptic();
+                  await refreshNotifStatus();
+                },
+                child: const Text('已设置，刷新状态'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
   }
 
   void openKeyboard() {
@@ -672,38 +773,31 @@ class _RemoteHomeState extends State<RemoteHome> {
   }
 
   Widget label(String label, [String? detail]) => Row(
-    children: [
-      Text(
-        label,
-        style: TextStyle(
-          fontSize: 12,
-          fontWeight: FontWeight.w700,
-          color: colors.onSurfaceVariant,
-          letterSpacing: 1.1,
-        ),
-      ),
-      if (detail != null) ...[
-        const Spacer(),
-        Text(
-          detail,
-          style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
-        ),
-      ],
-    ],
-  );
+        children: [
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: colors.onSurfaceVariant,
+              letterSpacing: 1.1,
+            ),
+          ),
+          if (detail != null) ...[
+            const Spacer(),
+            Text(
+              detail,
+              style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
+            ),
+          ],
+        ],
+      );
 
   Widget card(
     Widget child, {
     EdgeInsetsGeometry padding = const EdgeInsets.all(16),
-  }) => Material(
-    color: colors.surface,
-    shape: RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(24),
-      side: BorderSide(color: colors.outlineVariant.withValues(alpha: .6)),
-    ),
-    clipBehavior: Clip.antiAlias,
-    child: Padding(padding: padding, child: child),
-  );
+  }) =>
+      _GlassSurface(radius: 24, padding: padding, child: child);
 
   Widget iconButton(
     IconData icon,
@@ -711,69 +805,73 @@ class _RemoteHomeState extends State<RemoteHome> {
     VoidCallback? onTap, {
     VoidCallback? onLongPress,
     bool highlighted = false,
-  }) => Material(
-    color: highlighted ? colors.primaryContainer : colors.surfaceContainerHigh,
-    borderRadius: BorderRadius.circular(18),
-    child: InkWell(
-      borderRadius: BorderRadius.circular(18),
-      onTap: onTap,
-      onLongPress: onLongPress,
-      child: Semantics(
-        button: true,
-        label: label,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 4),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                icon,
-                color: onTap == null
-                    ? colors.onSurface.withValues(alpha: .35)
-                    : colors.onSurface,
-                size: 25,
+  }) =>
+      Material(
+        color:
+            highlighted ? colors.primaryContainer : colors.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(18),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(18),
+          onTap: onTap,
+          onLongPress: onLongPress,
+          child: Semantics(
+            button: true,
+            label: label,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 4),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    icon,
+                    color: onTap == null
+                        ? colors.onSurface.withValues(alpha: .35)
+                        : colors.onSurface,
+                    size: 25,
+                  ),
+                  const SizedBox(height: 5),
+                  Text(
+                    label,
+                    textAlign: TextAlign.center,
+                    style:
+                        TextStyle(fontSize: 11, color: colors.onSurfaceVariant),
+                  ),
+                ],
               ),
-              const SizedBox(height: 5),
-              Text(
-                label,
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 11, color: colors.onSurfaceVariant),
-              ),
-            ],
+            ),
           ),
         ),
-      ),
-    ),
-  );
+      );
 
   Widget statusPill(String title, bool online) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-    decoration: BoxDecoration(
-      color: (online ? colors.primary : colors.onSurfaceVariant).withValues(
-        alpha: .1,
-      ),
-      borderRadius: BorderRadius.circular(24),
-    ),
-    child: Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        CircleAvatar(
-          radius: 4,
-          backgroundColor: online ? colors.primary : colors.onSurfaceVariant,
-        ),
-        const SizedBox(width: 6),
-        Text(
-          title,
-          style: TextStyle(
-            color: online ? colors.primary : colors.onSurfaceVariant,
-            fontSize: 12,
-            fontWeight: FontWeight.w600,
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: (online ? colors.primary : colors.onSurfaceVariant).withValues(
+            alpha: .1,
           ),
+          borderRadius: BorderRadius.circular(24),
         ),
-      ],
-    ),
-  );
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            CircleAvatar(
+              radius: 4,
+              backgroundColor:
+                  online ? colors.primary : colors.onSurfaceVariant,
+            ),
+            const SizedBox(width: 6),
+            Text(
+              title,
+              style: TextStyle(
+                color: online ? colors.primary : colors.onSurfaceVariant,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
+      );
 
   Widget devicePage() {
     final list = (state['devices'] as List?) ?? [];
@@ -783,7 +881,9 @@ class _RemoteHomeState extends State<RemoteHome> {
       children: [
         Text(
           '发现设备',
-          style: Theme.of(context).textTheme.headlineMedium
+          style: Theme.of(context)
+              .textTheme
+              .headlineMedium
               ?.copyWith(fontWeight: FontWeight.w700),
         ),
         const SizedBox(height: 6),
@@ -813,8 +913,8 @@ class _RemoteHomeState extends State<RemoteHome> {
                 scanning
                     ? '正在寻找 Apple TV'
                     : list.isEmpty
-                    ? '附近暂无设备'
-                    : '选择要控制的电视',
+                        ? '附近暂无设备'
+                        : '选择要控制的电视',
                 style: const TextStyle(
                   fontWeight: FontWeight.w700,
                   fontSize: 17,
@@ -904,7 +1004,9 @@ class _RemoteHomeState extends State<RemoteHome> {
         Text(
           '配对 ${state['activeName'] ?? 'Apple TV'}',
           textAlign: TextAlign.center,
-          style: Theme.of(context).textTheme.headlineSmall
+          style: Theme.of(context)
+              .textTheme
+              .headlineSmall
               ?.copyWith(fontWeight: FontWeight.w700),
         ),
         const SizedBox(height: 10),
@@ -964,98 +1066,98 @@ class _RemoteHomeState extends State<RemoteHome> {
   }
 
   Widget miniKeys() => Row(
-    children: [
-      Expanded(
-        child: iconButton(
-          Icons.keyboard_arrow_left,
-          '左',
-          connected ? () => key('Left') : null,
-        ),
-      ),
-      const SizedBox(width: 6),
-      Expanded(
-        child: iconButton(
-          Icons.keyboard_arrow_up,
-          '上',
-          connected ? () => key('Up') : null,
-        ),
-      ),
-      const SizedBox(width: 6),
-      Expanded(
-        child: iconButton(
-          Icons.keyboard_arrow_down,
-          '下',
-          connected ? () => key('Down') : null,
-        ),
-      ),
-      const SizedBox(width: 6),
-      Expanded(
-        child: iconButton(
-          Icons.keyboard_arrow_right,
-          '右',
-          connected ? () => key('Right') : null,
-        ),
-      ),
-      const SizedBox(width: 6),
-      Expanded(
-        child: iconButton(
-          Icons.keyboard_return_rounded,
-          '提交',
-          connected ? submitText : null,
-          highlighted: true,
-        ),
-      ),
-    ],
-  );
+        children: [
+          Expanded(
+            child: iconButton(
+              Icons.keyboard_arrow_left,
+              '左',
+              connected ? () => key('Left') : null,
+            ),
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: iconButton(
+              Icons.keyboard_arrow_up,
+              '上',
+              connected ? () => key('Up') : null,
+            ),
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: iconButton(
+              Icons.keyboard_arrow_down,
+              '下',
+              connected ? () => key('Down') : null,
+            ),
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: iconButton(
+              Icons.keyboard_arrow_right,
+              '右',
+              connected ? () => key('Right') : null,
+            ),
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: iconButton(
+              Icons.keyboard_return_rounded,
+              '提交',
+              connected ? submitText : null,
+              highlighted: true,
+            ),
+          ),
+        ],
+      );
 
   Widget keyboardPanel() => card(
-    Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Icon(Icons.keyboard, size: 19, color: colors.primary),
-            const SizedBox(width: 8),
-            const Expanded(
-              child: Text(
-                '电视文字输入',
-                style: TextStyle(fontWeight: FontWeight.w700),
-              ),
+            Row(
+              children: [
+                Icon(Icons.keyboard, size: 19, color: colors.primary),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text(
+                    '电视文字输入',
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.keyboard_hide_outlined),
+                  tooltip: '隐藏键盘',
+                  onPressed: () {
+                    keyboardFocus.unfocus();
+                    setState(() => showKeyboard = false);
+                  },
+                ),
+              ],
             ),
-            IconButton(
-              icon: const Icon(Icons.keyboard_hide_outlined),
-              tooltip: '隐藏键盘',
-              onPressed: () {
-                keyboardFocus.unfocus();
-                setState(() => showKeyboard = false);
-              },
+            const SizedBox(height: 8),
+            TextField(
+              controller: text,
+              focusNode: keyboardFocus,
+              enabled: tvFocused,
+              autocorrect: false,
+              enableSuggestions: true,
+              textInputAction: TextInputAction.done,
+              decoration: const InputDecoration(
+                hintText: '直接在手机输入中文…',
+                prefixIcon: Icon(Icons.edit_outlined),
+              ),
+              onSubmitted: (_) => submitText(),
+            ),
+            const SizedBox(height: 10),
+            miniKeys(),
+            const SizedBox(height: 8),
+            Text(
+              '提交键发送电视的回车/下一项，不再模拟遥控器确认。',
+              style: TextStyle(fontSize: 11, color: colors.onSurfaceVariant),
             ),
           ],
         ),
-        const SizedBox(height: 8),
-        TextField(
-          controller: text,
-          focusNode: keyboardFocus,
-          enabled: tvFocused,
-          autocorrect: false,
-          enableSuggestions: true,
-          textInputAction: TextInputAction.done,
-          decoration: const InputDecoration(
-            hintText: '直接在手机输入中文…',
-            prefixIcon: Icon(Icons.edit_outlined),
-          ),
-          onSubmitted: (_) => submitText(),
-        ),
-        const SizedBox(height: 10),
-        miniKeys(),
-        const SizedBox(height: 8),
-        Text(
-          '提交键发送电视的回车/下一项，不再模拟遥控器确认。',
-          style: TextStyle(fontSize: 11, color: colors.onSurfaceVariant),
-        ),
-      ],
-    ),
-  );
+      );
 
   Widget remotePage() {
     final status = state['connection']?.toString();
@@ -1063,111 +1165,95 @@ class _RemoteHomeState extends State<RemoteHome> {
     final dark = Theme.of(context).brightness == Brightness.dark;
     return LayoutBuilder(
       builder: (context, constraints) {
-        final touchHeight = (MediaQuery.sizeOf(context).height * .46).clamp(
-          245.0,
+        final touchHeight = (MediaQuery.sizeOf(context).height * .44).clamp(
+          260.0,
           430.0,
         );
-        final diameter = (constraints.maxWidth * .22).clamp(60.0, 78.0);
-        final backDiameter = (diameter * 1.38).clamp(84.0, 106.0);
+        final diameter = (constraints.maxWidth * .21).clamp(68.0, 86.0);
         return ListView(
           padding: const EdgeInsets.fromLTRB(18, 12, 18, 20),
           children: [
             Row(
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [
-                _SoftControl(
-                  diameter: 52,
-                  icon: state['muted'] == true
-                      ? Icons.volume_off_rounded
-                      : Icons.volume_up_outlined,
-                  tooltip: '静音',
-                  active: state['muted'] == true,
-                  onTap: connected
-                      ? () {
-                          haptic();
-                          invoke('mute');
-                        }
-                      : null,
-                ),
-                const SizedBox(width: 10),
                 Expanded(
                   child: _GlassSurface(
                     radius: 32,
                     padding: EdgeInsets.zero,
-                    child: Material(
-                      color: Colors.transparent,
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(32),
-                        onTap: () => invoke('leave'),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 13,
-                            vertical: 9,
-                          ),
-                          child: Row(
-                            children: [
-                              Icon(
-                                Icons.tv_rounded,
-                                color: colors.onSurface,
-                                size: 20,
-                              ),
-                              const SizedBox(width: 9),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      state['activeName']?.toString() ??
-                                          'Apple TV',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontWeight: FontWeight.w700,
-                                        fontSize: 16,
-                                        color: colors.onSurface,
+                    child: _Pressable(
+                      onTap: () {
+                        haptic();
+                        invoke('leave');
+                      },
+                      borderRadius: BorderRadius.circular(32),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 10,
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.tv_rounded,
+                              color: colors.onSurface,
+                              size: 21,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    state['activeName']?.toString() ??
+                                        'Apple TV',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 16,
+                                      color: colors.onSurface,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Row(
+                                    children: [
+                                      Container(
+                                        width: 6,
+                                        height: 6,
+                                        decoration: BoxDecoration(
+                                          shape: BoxShape.circle,
+                                          color: connected
+                                              ? const Color(0xff30b768)
+                                              : colors.onSurfaceVariant
+                                                  .withValues(alpha: .6),
+                                        ),
                                       ),
-                                    ),
-                                    const SizedBox(height: 2),
-                                    Row(
-                                      children: [
-                                        Container(
-                                          width: 6,
-                                          height: 6,
-                                          decoration: BoxDecoration(
-                                            shape: BoxShape.circle,
-                                            color: connected
-                                                ? const Color(0xff30b768)
-                                                : colors.onSurfaceVariant
-                                                      .withValues(alpha: .6),
+                                      const SizedBox(width: 5),
+                                      Expanded(
+                                        child: Text(
+                                          connected
+                                              ? '已连接'
+                                              : status == 'connecting'
+                                                  ? '正在连接'
+                                                  : '未连接',
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            color: colors.onSurfaceVariant,
                                           ),
                                         ),
-                                        const SizedBox(width: 5),
-                                        Expanded(
-                                          child: Text(
-                                            connected
-                                                ? '已连接'
-                                                : status == 'connecting'
-                                                ? '正在连接'
-                                                : '未连接',
-                                            overflow: TextOverflow.ellipsis,
-                                            style: TextStyle(
-                                              fontSize: 11,
-                                              color: colors.onSurfaceVariant,
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ],
-                                ),
+                                      ),
+                                    ],
+                                  ),
+                                ],
                               ),
-                              Icon(
-                                Icons.keyboard_arrow_down_rounded,
-                                size: 18,
-                                color: colors.onSurfaceVariant,
-                              ),
-                            ],
-                          ),
+                            ),
+                            Icon(
+                              Icons.keyboard_arrow_down_rounded,
+                              size: 18,
+                              color: colors.onSurfaceVariant,
+                            ),
+                          ],
                         ),
                       ),
                     ),
@@ -1175,13 +1261,22 @@ class _RemoteHomeState extends State<RemoteHome> {
                 ),
                 const SizedBox(width: 10),
                 _SoftControl(
-                  diameter: 52,
+                  diameter: 54,
                   icon: Icons.power_settings_new_rounded,
                   tooltip: '电源',
-                  onTap: connected ? power : null,
+                  onTap: connected
+                      ? () {
+                          haptic();
+                          power();
+                        }
+                      : null,
                 ),
               ],
             ),
+            if (needsGuide) ...[
+              const SizedBox(height: 13),
+              guideBanner(),
+            ],
             if (!connected) ...[
               const SizedBox(height: 13),
               _GlassSurface(
@@ -1239,24 +1334,50 @@ class _RemoteHomeState extends State<RemoteHome> {
                   children: [
                     SizedBox(
                       height: touchHeight - 58,
-                      child: touchMode
-                          ? TouchSurface(
-                              enabled: connected,
-                              onTap: tap,
-                              onHold: () => key('Select', hold: true),
-                              send: (phase, x, y) => invoke('touch', {
-                                'phase': phase,
-                                'x': x,
-                                'y': y,
-                              }, false),
-                            )
-                          : Center(
-                              child: _DirectionPad(
-                                enabled: connected,
-                                onKey: key,
-                                onTap: tap,
-                              ),
+                      child: Stack(
+                        children: [
+                          Positioned.fill(
+                            child: touchMode
+                                ? TouchSurface(
+                                    enabled: connected,
+                                    onTap: tap,
+                                    onHold: () => key('Select', hold: true),
+                                    send: (phase, x, y) => invoke(
+                                        'touch',
+                                        {
+                                          'phase': phase,
+                                          'x': x,
+                                          'y': y,
+                                        },
+                                        false),
+                                  )
+                                : _DirectionPad(
+                                    enabled: connected,
+                                    onKey: key,
+                                    onTap: tap,
+                                  ),
+                          ),
+                          Positioned(
+                            top: 2,
+                            right: 2,
+                            child: _ToolIcon(
+                              icon: touchMode
+                                  ? Icons.control_camera_outlined
+                                  : Icons.touch_app_outlined,
+                              tooltip: touchMode ? '方向' : '触控',
+                              onTap: () {
+                                haptic();
+                                setState(() => touchMode = !touchMode);
+                                invoke(
+                                  'setTouchMode',
+                                  {'touch': touchMode},
+                                  false,
+                                );
+                              },
                             ),
+                          ),
+                        ],
+                      ),
                     ),
                     Container(
                       height: 1,
@@ -1279,21 +1400,24 @@ class _RemoteHomeState extends State<RemoteHome> {
                                 : null,
                           ),
                           _ToolIcon(
-                            icon: touchMode
-                                ? Icons.control_camera_outlined
-                                : Icons.touch_app_outlined,
-                            tooltip: touchMode ? '方向' : '触控',
-                            onTap: () => setState(() => touchMode = !touchMode),
-                          ),
-                          _ToolIcon(
                             icon: Icons.keyboard_alt_outlined,
                             tooltip: '键盘',
-                            onTap: connected ? openKeyboard : null,
+                            onTap: connected
+                                ? () {
+                                    haptic();
+                                    openKeyboard();
+                                  }
+                                : null,
                           ),
                           _ToolIcon(
                             icon: Icons.apps_rounded,
                             tooltip: '电视应用',
-                            onTap: connected ? appList : null,
+                            onTap: connected
+                                ? () {
+                                    haptic();
+                                    appList();
+                                  }
+                                : null,
                           ),
                           _ToolIcon(
                             icon: Icons.forward_10_rounded,
@@ -1318,18 +1442,11 @@ class _RemoteHomeState extends State<RemoteHome> {
                 children: [
                   _RemoteButton(
                     diameter: diameter,
-                    icon: Icons.play_arrow_rounded,
-                    label: '播放/暂停',
-                    onTap: connected ? () => key('PlayPause') : null,
-                  ),
-                  _RemoteButton(
-                    diameter: backDiameter,
                     icon: Icons.chevron_left_rounded,
                     label: '返回',
                     onTap: connected ? () => key('Menu') : null,
-                    onLongPress: connected
-                        ? () => key('Menu', hold: true)
-                        : null,
+                    onLongPress:
+                        connected ? () => key('Menu', hold: true) : null,
                     emphasis: true,
                   ),
                   _RemoteButton(
@@ -1337,9 +1454,14 @@ class _RemoteHomeState extends State<RemoteHome> {
                     icon: Icons.tv_rounded,
                     label: '主屏',
                     onTap: connected ? () => key('Home') : null,
-                    onLongPress: connected
-                        ? () => key('Home', hold: true)
-                        : null,
+                    onLongPress:
+                        connected ? () => key('Home', hold: true) : null,
+                  ),
+                  _RemoteButton(
+                    diameter: diameter,
+                    icon: Icons.play_arrow_rounded,
+                    label: '播放/暂停',
+                    onTap: connected ? () => key('PlayPause') : null,
                   ),
                 ],
               ),
@@ -1349,6 +1471,27 @@ class _RemoteHomeState extends State<RemoteHome> {
                 padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
                 child: Row(
                   children: [
+                    Expanded(
+                      child: _VolumeControl(
+                        icon: state['muted'] == true
+                            ? Icons.volume_off_rounded
+                            : Icons.volume_mute_rounded,
+                        label: '静音',
+                        tooltip: '静音',
+                        active: state['muted'] == true,
+                        onTap: connected
+                            ? () {
+                                haptic();
+                                invoke('mute');
+                              }
+                            : null,
+                      ),
+                    ),
+                    Container(
+                      height: 28,
+                      width: 1,
+                      color: colors.outlineVariant.withValues(alpha: .65),
+                    ),
                     Expanded(
                       child: _VolumeControl(
                         icon: Icons.volume_down_rounded,
@@ -1377,36 +1520,68 @@ class _RemoteHomeState extends State<RemoteHome> {
                   ],
                 ),
               ),
-              const SizedBox(height: 10),
-              Wrap(
-                alignment: WrapAlignment.center,
-                crossAxisAlignment: WrapCrossAlignment.center,
+              const SizedBox(height: 12),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceAround,
                 children: [
-                  IconButton(
+                  _ToolIcon(
+                    icon: Icons.keyboard_alt_outlined,
+                    tooltip: '键盘',
+                    label: '键盘',
+                    onTap: connected
+                        ? () {
+                            haptic();
+                            openKeyboard();
+                          }
+                        : null,
+                  ),
+                  _ToolIcon(
+                    icon: Icons.apps_rounded,
+                    tooltip: '打开电视应用',
+                    label: 'App',
+                    onTap: connected
+                        ? () {
+                            haptic();
+                            appList();
+                          }
+                        : null,
+                  ),
+                  _ToolIcon(
+                    icon: Icons.bedtime_outlined,
+                    tooltip: '睡眠',
+                    label: '睡眠',
+                    onTap: connected ? () => key('Sleep') : null,
+                  ),
+                  _ToolIcon(
+                    icon: Icons.info_outline,
+                    tooltip: availableUpdate == null ? '关于' : '发现新版本',
+                    label: '关于',
+                    badge: availableUpdate != null,
+                    onTap: () {
+                      haptic();
+                      showAppAbout();
+                    },
+                  ),
+                  _ToolIcon(
+                    icon: dark
+                        ? Icons.light_mode_outlined
+                        : Icons.dark_mode_outlined,
                     tooltip: '切换主题',
-                    onPressed: widget.toggleTheme,
-                    icon: Icon(
-                      dark
-                          ? Icons.light_mode_outlined
-                          : Icons.dark_mode_outlined,
-                      size: 19,
-                    ),
-                    visualDensity: VisualDensity.compact,
+                    label: '主题',
+                    onTap: () {
+                      haptic();
+                      widget.toggleTheme();
+                    },
                   ),
-                  IconButton(
+                  _ToolIcon(
+                    icon: vibrate ? Icons.vibration : Icons.mobile_off,
                     tooltip: vibrate ? '关闭触感' : '开启触感',
-                    onPressed: () => setState(() => vibrate = !vibrate),
-                    icon: Icon(
-                      vibrate ? Icons.vibration : Icons.mobile_off,
-                      size: 19,
-                    ),
-                    visualDensity: VisualDensity.compact,
+                    label: '触感',
+                    onTap: () {
+                      setState(() => vibrate = !vibrate);
+                      haptic();
+                    },
                   ),
-                  TextButton(
-                    onPressed: connected ? appList : null,
-                    child: const Text('打开电视应用'),
-                  ),
-                  aboutButton(compact: true),
                 ],
               ),
             ],
@@ -1419,6 +1594,16 @@ class _RemoteHomeState extends State<RemoteHome> {
   @override
   Widget build(BuildContext context) {
     final isDevice = stage == 'devices';
+    final darkTheme = Theme.of(context).brightness == Brightness.dark;
+    SystemChrome.setSystemUIOverlayStyle(
+      SystemUiOverlayStyle(
+        statusBarColor: Colors.transparent,
+        systemNavigationBarColor: Colors.transparent,
+        statusBarIconBrightness: darkTheme ? Brightness.light : Brightness.dark,
+        systemNavigationBarIconBrightness:
+            darkTheme ? Brightness.light : Brightness.dark,
+      ),
+    );
     return Scaffold(
       appBar: stage == 'remote'
           ? null
@@ -1485,8 +1670,8 @@ class _RemoteHomeState extends State<RemoteHome> {
             child: stage == 'pairing'
                 ? pairingPage()
                 : stage == 'remote'
-                ? remotePage()
-                : devicePage(),
+                    ? remotePage()
+                    : devicePage(),
           ),
         ],
       ),
@@ -1533,9 +1718,8 @@ class _TouchSurfaceState extends State<TouchSurface> {
   final watch = Stopwatch();
   int lastEmission = 0;
   void emit(String phase, Offset position) {
-    final x = ((position.dx / math.max(size.width, 1)) * 1000)
-        .clamp(0, 1000)
-        .round();
+    final x =
+        ((position.dx / math.max(size.width, 1)) * 1000).clamp(0, 1000).round();
     final y = ((position.dy / math.max(size.height, 1)) * 1000)
         .clamp(0, 1000)
         .round();
@@ -1587,8 +1771,7 @@ class _TouchSurfaceState extends State<TouchSurface> {
     watch.stop();
     if (dragging)
       emit('Release', cancelled ? last : e.localPosition);
-    else if (!held && !cancelled)
-      widget.onTap();
+    else if (!held && !cancelled) widget.onTap();
     pointer = null;
     start = null;
     dragging = false;
@@ -1704,6 +1887,57 @@ class _TouchSurfaceState extends State<TouchSurface> {
   }
 }
 
+/// Press feedback wrapper: quick scale-down + fade on touch, spring back on
+/// release. Haptics are fired by the caller's handler so each control can
+/// pick its own intensity.
+class _Pressable extends StatefulWidget {
+  const _Pressable({
+    required this.child,
+    this.onTap,
+    this.onLongPress,
+    this.borderRadius,
+  });
+  final Widget child;
+  final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
+  final BorderRadius? borderRadius;
+  @override
+  State<_Pressable> createState() => _PressableState();
+}
+
+class _PressableState extends State<_Pressable> {
+  bool pressed = false;
+  void setPressed(bool value) {
+    if (pressed != value && mounted) setState(() => pressed = value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = widget.onTap != null || widget.onLongPress != null;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTapDown: enabled ? (_) => setPressed(true) : null,
+      onTapUp: enabled ? (_) => setPressed(false) : null,
+      onTapCancel: enabled ? () => setPressed(false) : null,
+      onTap: widget.onTap,
+      onLongPress: widget.onLongPress,
+      child: AnimatedScale(
+        scale: pressed ? .92 : 1,
+        duration: const Duration(milliseconds: 90),
+        curve: Curves.easeOut,
+        child: AnimatedOpacity(
+          opacity: pressed ? .82 : 1,
+          duration: const Duration(milliseconds: 90),
+          child: widget.child,
+        ),
+      ),
+    );
+  }
+}
+
+/// Direction mode: a full-width circular clickpad like a physical Siri
+/// Remote — four large ring sectors plus a raised center OK button. Each
+/// sector and OK press independently (scale + highlight + haptic via onKey).
 class _DirectionPad extends StatelessWidget {
   const _DirectionPad({
     required this.enabled,
@@ -1716,40 +1950,141 @@ class _DirectionPad extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    Widget button(IconData icon, String name) => IconButton(
-      icon: Icon(icon),
-      onPressed: enabled ? () => onKey(name) : null,
-      style: IconButton.styleFrom(
-        backgroundColor: scheme.surfaceContainerHigh,
-        minimumSize: const Size(55, 55),
-      ),
-    );
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        button(Icons.keyboard_arrow_up, 'Up'),
-        const SizedBox(height: 4),
-        Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            button(Icons.keyboard_arrow_left, 'Left'),
-            const SizedBox(width: 10),
-            FilledButton(
-              onPressed: enabled ? onTap : null,
-              onLongPress: enabled ? () => onKey('Select', hold: true) : null,
-              style: FilledButton.styleFrom(
-                shape: const CircleBorder(),
-                minimumSize: const Size(66, 66),
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final size =
+            math.min(constraints.maxWidth - 12, constraints.maxHeight - 8);
+        final okSize = size * .40;
+        Widget sector(
+            IconData icon, String name, String label, Alignment align) {
+          return Align(
+            alignment: align,
+            child: Tooltip(
+              message: label,
+              child: Semantics(
+                button: true,
+                label: label,
+                enabled: enabled,
+                child: _Pressable(
+                  onTap: enabled ? () => onKey(name) : null,
+                  onLongPress: enabled ? () => onKey(name, hold: true) : null,
+                  child: SizedBox(
+                    width: size * .34,
+                    height: size * .34,
+                    child: Icon(
+                      icon,
+                      size: size * .13,
+                      color: enabled
+                          ? scheme.onSurface
+                          : scheme.onSurface.withValues(alpha: .3),
+                    ),
+                  ),
+                ),
               ),
-              child: const Text('OK'),
             ),
-            const SizedBox(width: 10),
-            button(Icons.keyboard_arrow_right, 'Right'),
-          ],
-        ),
-        const SizedBox(height: 4),
-        button(Icons.keyboard_arrow_down, 'Down'),
-      ],
+          );
+        }
+
+        return Center(
+          child: Container(
+            width: size,
+            height: size,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: dark
+                    ? [
+                        Colors.white.withValues(alpha: .16),
+                        Colors.white.withValues(alpha: .06),
+                      ]
+                    : [
+                        Colors.white.withValues(alpha: .72),
+                        Colors.white.withValues(alpha: .38),
+                      ],
+              ),
+              border: Border.all(
+                color: dark
+                    ? Colors.white.withValues(alpha: .25)
+                    : Colors.white.withValues(alpha: .85),
+                width: 1.4,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: (dark ? Colors.black : const Color(0xff8397ad))
+                      .withValues(alpha: dark ? .35 : .22),
+                  blurRadius: 24,
+                  offset: const Offset(0, 10),
+                ),
+                BoxShadow(
+                  color: Colors.white.withValues(alpha: dark ? .05 : .8),
+                  blurRadius: 12,
+                  offset: const Offset(-6, -6),
+                ),
+              ],
+            ),
+            child: Stack(
+              children: [
+                sector(Icons.keyboard_arrow_up_rounded, 'Up', '上',
+                    Alignment.topCenter),
+                sector(Icons.keyboard_arrow_down_rounded, 'Down', '下',
+                    Alignment.bottomCenter),
+                sector(Icons.keyboard_arrow_left_rounded, 'Left', '左',
+                    Alignment.centerLeft),
+                sector(Icons.keyboard_arrow_right_rounded, 'Right', '右',
+                    Alignment.centerRight),
+                Center(
+                  child: Tooltip(
+                    message: '确定',
+                    child: Semantics(
+                      button: true,
+                      label: '确定',
+                      enabled: enabled,
+                      child: _Pressable(
+                        onTap: enabled ? onTap : null,
+                        onLongPress:
+                            enabled ? () => onKey('Select', hold: true) : null,
+                        child: Container(
+                          width: okSize,
+                          height: okSize,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            gradient: const LinearGradient(
+                              begin: Alignment.topLeft,
+                              end: Alignment.bottomRight,
+                              colors: [Color(0xff5b8def), Color(0xff3b6fd4)],
+                            ),
+                            boxShadow: [
+                              BoxShadow(
+                                color: const Color(0xff3b6fd4)
+                                    .withValues(alpha: .45),
+                                blurRadius: 18,
+                                offset: const Offset(0, 8),
+                              ),
+                            ],
+                          ),
+                          child: const Center(
+                            child: Text(
+                              'OK',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 20,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 }
@@ -1877,6 +2212,9 @@ class _AppListContentState extends State<_AppListContent> {
 
 /// The interface is inspired by iPhone's touch remote layout rather than
 /// using its brand assets. All gradients and glyphs are drawn locally.
+
+/// Pure solid-color gradient background (light by default, dark optional).
+/// Frosted-glass surfaces float above it; no decorative blobs or patterns.
 class _AmbientBackground extends StatelessWidget {
   const _AmbientBackground();
   @override
@@ -1885,57 +2223,12 @@ class _AmbientBackground extends StatelessWidget {
     return Container(
       decoration: BoxDecoration(
         gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
           colors: dark
-              ? const [Color(0xff1b2535), Color(0xff171a23), Color(0xff11131a)]
-              : const [
-                  Color(0xffe4eefb),
-                  Color(0xfff4f5f8),
-                  Color(0xffe8eaf5),
-                  Color(0xffdceaf0),
-                ],
+              ? const [Color(0xff1b2340), Color(0xff27356e), Color(0xff16203c)]
+              : const [Color(0xffdfe9f7), Color(0xffeef3fb), Color(0xfff7fafd)],
         ),
-      ),
-      child: Stack(
-        children: [
-          Positioned(
-            top: -75,
-            right: -60,
-            child: Container(
-              width: 260,
-              height: 260,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                gradient: RadialGradient(
-                  colors: [
-                    (dark ? const Color(0xff344b75) : const Color(0xffb0d5fd))
-                        .withValues(alpha: .48),
-                    Colors.transparent,
-                  ],
-                ),
-              ),
-            ),
-          ),
-          Positioned(
-            bottom: -90,
-            left: -78,
-            child: Container(
-              width: 270,
-              height: 270,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                gradient: RadialGradient(
-                  colors: [
-                    (dark ? const Color(0xff254c4c) : const Color(0xffb7e3df))
-                        .withValues(alpha: .56),
-                    Colors.transparent,
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ],
       ),
     );
   }
@@ -1969,7 +2262,7 @@ class _GlassSurface extends StatelessWidget {
       child: ClipRRect(
         borderRadius: BorderRadius.circular(radius),
         child: BackdropFilter(
-          filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+          filter: ui.ImageFilter.blur(sigmaX: 24, sigmaY: 24),
           child: Container(
             padding: padding,
             decoration: BoxDecoration(
@@ -1978,19 +2271,19 @@ class _GlassSurface extends StatelessWidget {
                 end: Alignment.bottomRight,
                 colors: dark
                     ? [
-                        const Color(0xff343b48).withValues(alpha: .83),
-                        const Color(0xff20252e).withValues(alpha: .75),
+                        Colors.white.withValues(alpha: .14),
+                        Colors.white.withValues(alpha: .07),
                       ]
                     : [
-                        Colors.white.withValues(alpha: .89),
-                        const Color(0xfff0f4f9).withValues(alpha: .66),
+                        Colors.white.withValues(alpha: .58),
+                        Colors.white.withValues(alpha: .34),
                       ],
               ),
               border: Border.all(
                 color: dark
-                    ? Colors.white.withValues(alpha: .11)
-                    : Colors.white.withValues(alpha: .94),
-                width: 1.4,
+                    ? Colors.white.withValues(alpha: .22)
+                    : Colors.white.withValues(alpha: .75),
+                width: 1.2,
               ),
               borderRadius: BorderRadius.circular(radius),
             ),
@@ -2002,6 +2295,7 @@ class _GlassSurface extends StatelessWidget {
   }
 }
 
+/// Round frosted-glass control with press scale/highlight feedback.
 class _SoftControl extends StatelessWidget {
   const _SoftControl({
     required this.diameter,
@@ -2009,7 +2303,6 @@ class _SoftControl extends StatelessWidget {
     required this.tooltip,
     this.onTap,
     this.onHold,
-    this.active = false,
     this.emphasis = false,
   });
   final double diameter;
@@ -2017,69 +2310,66 @@ class _SoftControl extends StatelessWidget {
   final String tooltip;
   final VoidCallback? onTap;
   final VoidCallback? onHold;
-  final bool active;
   final bool emphasis;
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
     final scheme = Theme.of(context).colorScheme;
     final enabled = onTap != null;
-    final bg = dark
-        ? [const Color(0xff3a4251), const Color(0xff202632)]
-        : emphasis
-        ? [Colors.white, const Color(0xffdfe8f1)]
-        : [Colors.white, const Color(0xffe4eaf1)];
     return Tooltip(
       message: tooltip,
       child: Semantics(
         button: true,
         label: tooltip,
         enabled: enabled,
-        child: Container(
-          width: diameter,
-          height: diameter,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: bg,
-            ),
-            border: Border.all(
-              color: dark
-                  ? Colors.white.withValues(alpha: .10)
-                  : Colors.white.withValues(alpha: .95),
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: (dark ? Colors.black : const Color(0xff94a3b8))
-                    .withValues(alpha: dark ? .42 : .32),
-                blurRadius: 14,
-                offset: const Offset(4, 7),
-              ),
-              BoxShadow(
-                color: (dark ? Colors.white : Colors.white).withValues(
-                  alpha: dark ? .04 : .90,
+        child: _Pressable(
+          onTap: onTap,
+          onLongPress: onHold,
+          child: ClipOval(
+            child: BackdropFilter(
+              filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+              child: Container(
+                width: diameter,
+                height: diameter,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: dark
+                        ? [
+                            Colors.white
+                                .withValues(alpha: emphasis ? .22 : .16),
+                            Colors.white.withValues(alpha: .07),
+                          ]
+                        : [
+                            Colors.white
+                                .withValues(alpha: emphasis ? .78 : .62),
+                            Colors.white.withValues(alpha: .36),
+                          ],
+                  ),
+                  border: Border.all(
+                    color: dark
+                        ? Colors.white.withValues(alpha: .24)
+                        : Colors.white.withValues(alpha: .8),
+                    width: 1.2,
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: (dark ? Colors.black : const Color(0xff94a3b8))
+                          .withValues(alpha: dark ? .35 : .24),
+                      blurRadius: 14,
+                      offset: const Offset(3, 6),
+                    ),
+                  ],
                 ),
-                blurRadius: 9,
-                offset: const Offset(-4, -4),
-              ),
-            ],
-          ),
-          child: Material(
-            color: Colors.transparent,
-            shape: const CircleBorder(),
-            clipBehavior: Clip.antiAlias,
-            child: InkWell(
-              customBorder: const CircleBorder(),
-              onTap: onTap,
-              onLongPress: onHold,
-              child: Icon(
-                icon,
-                size: diameter * .43,
-                color: enabled
-                    ? (active ? scheme.primary : scheme.onSurface)
-                    : scheme.onSurface.withValues(alpha: .3),
+                child: Icon(
+                  icon,
+                  size: diameter * .43,
+                  color: enabled
+                      ? scheme.onSurface
+                      : scheme.onSurface.withValues(alpha: .3),
+                ),
               ),
             ),
           ),
@@ -2106,41 +2396,76 @@ class _RemoteButton extends StatelessWidget {
   final bool emphasis;
   @override
   Widget build(BuildContext context) => Column(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      _SoftControl(
-        diameter: diameter,
-        icon: icon,
-        tooltip: label,
-        onTap: onTap,
-        onHold: onLongPress,
-        emphasis: emphasis,
-      ),
-      const SizedBox(height: 6),
-      Text(
-        label,
-        style: TextStyle(
-          fontSize: 11,
-          color: Theme.of(context).colorScheme.onSurfaceVariant,
-        ),
-      ),
-    ],
-  );
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _SoftControl(
+            diameter: diameter,
+            icon: icon,
+            tooltip: label,
+            onTap: onTap,
+            onHold: onLongPress,
+            emphasis: emphasis,
+          ),
+          const SizedBox(height: 6),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 11,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ],
+      );
 }
 
 class _ToolIcon extends StatelessWidget {
-  const _ToolIcon({required this.icon, required this.tooltip, this.onTap});
+  const _ToolIcon({
+    required this.icon,
+    required this.tooltip,
+    this.onTap,
+    this.label,
+    this.badge = false,
+  });
   final IconData icon;
   final String tooltip;
   final VoidCallback? onTap;
+  final String? label;
+  final bool badge;
   @override
-  Widget build(BuildContext context) => IconButton(
-    tooltip: tooltip,
-    onPressed: onTap,
-    icon: Icon(icon, size: 24),
-    color: Theme.of(context).colorScheme.onSurfaceVariant,
-    visualDensity: VisualDensity.compact,
-  );
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final enabled = onTap != null;
+    final color = enabled
+        ? scheme.onSurfaceVariant
+        : scheme.onSurfaceVariant.withValues(alpha: .35);
+    return Tooltip(
+      message: tooltip,
+      child: Semantics(
+        button: true,
+        label: tooltip,
+        enabled: enabled,
+        child: _Pressable(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Badge(
+                  isLabelVisible: badge,
+                  child: Icon(icon, size: 24, color: color),
+                ),
+                if (label != null) ...[
+                  const SizedBox(height: 3),
+                  Text(label!, style: TextStyle(fontSize: 11, color: color)),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _VolumeControl extends StatelessWidget {
@@ -2149,41 +2474,51 @@ class _VolumeControl extends StatelessWidget {
     required this.label,
     this.onTap,
     this.onHold,
+    this.tooltip,
+    this.active = false,
   });
   final IconData icon;
   final String label;
   final VoidCallback? onTap;
   final VoidCallback? onHold;
+  final String? tooltip;
+  final bool active;
   @override
-  Widget build(BuildContext context) => Material(
-    color: Colors.transparent,
-    borderRadius: BorderRadius.circular(24),
-    child: InkWell(
-      borderRadius: BorderRadius.circular(24),
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final color = onTap == null
+        ? Theme.of(context).disabledColor
+        : active
+            ? scheme.primary
+            : scheme.onSurface;
+    final child = _Pressable(
       onTap: onTap,
       onLongPress: onHold,
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 11),
+        padding: const EdgeInsets.symmetric(vertical: 13),
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(
-              icon,
-              size: 24,
-              color: onTap == null
-                  ? Theme.of(context).disabledColor
-                  : Theme.of(context).colorScheme.onSurface,
-            ),
-            const SizedBox(width: 7),
+            Icon(icon, size: 23, color: color),
+            const SizedBox(width: 6),
             Text(
               label,
-              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: color,
+              ),
             ),
           ],
         ),
       ),
-    ),
-  );
+    );
+    if (tooltip == null) return child;
+    return Tooltip(
+      message: tooltip!,
+      child: Semantics(button: true, label: tooltip, child: child),
+    );
+  }
 }
 
 class _AppIcon extends StatelessWidget {
@@ -2289,18 +2624,18 @@ class _AppIcon extends StatelessWidget {
                   child: CustomPaint(painter: _PhotoPetals()),
                 )
               : word != null
-              ? Text(
-                  word,
-                  style: TextStyle(
-                    color: has('netflix')
-                        ? const Color(0xffe84150)
-                        : Colors.white,
-                    fontSize: word.length > 1 ? 21 : 28,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: -1,
-                  ),
-                )
-              : Icon(icon, size: 30, color: Colors.white),
+                  ? Text(
+                      word,
+                      style: TextStyle(
+                        color: has('netflix')
+                            ? const Color(0xffe84150)
+                            : Colors.white,
+                        fontSize: word.length > 1 ? 21 : 28,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -1,
+                      ),
+                    )
+                  : Icon(icon, size: 30, color: Colors.white),
         ),
       ),
     );

@@ -43,7 +43,7 @@ jobs:
           else
             python3 scripts/ci/release-meta.py validate --github-output "$GITHUB_OUTPUT"
           fi
-      - name: Verify launcher vectors and release metadata
+      - name: Verify launcher icons and release metadata
         run: |
           python3 scripts/generate-launcher.py --check
           PYTHONDONTWRITEBYTECODE=1 python3 scripts/ci/test-release-meta.py

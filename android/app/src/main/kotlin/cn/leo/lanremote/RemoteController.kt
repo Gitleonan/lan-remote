@@ -61,9 +61,31 @@ class RemoteController(context: Context, private val notify: (Map<String, Any?>)
         "keyboard" to keyboard, "focusGeneration" to focusGeneration, "text" to text, "textRevision" to textRevision,
         "apps" to apps, "appLoading" to appLoading, "muted" to muted,
         "notice" to notice, "noticeRevision" to noticeRevision,
-        "darkTheme" to prefs.getBoolean("darkTheme", false)
+        "darkTheme" to prefs.getBoolean("darkTheme", false),
+        "touchMode" to prefs.getBoolean("touchMode", true)
     )
-    private fun emit() = notify(state())
+    private fun emit() {
+        syncKeepAlive()
+        notify(state())
+    }
+    // Mirror remote-screen state into the foreground service / island.
+    // Leaving the remote screen (or forgetting the device) stops it.
+    private fun syncKeepAlive() {
+        val device = active
+        if (stage == "remote" && device != null) {
+            val status = when (connection) {
+                "connected" -> "已连接"
+                "connecting" -> "正在连接"
+                else -> "未连接"
+            }
+            RemoteStatusNotifier.update(app, device.name, status)
+        } else {
+            RemoteStatusNotifier.stop(app)
+        }
+    }
+    fun setTouchMode(touch: Boolean) {
+        prefs.edit().putBoolean("touchMode", touch).apply()
+    }
     private fun friendly(e: Throwable): String = when {
         e.message?.contains("proof mismatch", true) == true -> "配对码错误，请重新配对"
         e is java.net.ConnectException || e is java.net.SocketTimeoutException -> "无法连接 Apple TV，请确认同一局域网"
@@ -446,17 +468,16 @@ class RemoteController(context: Context, private val notify: (Map<String, Any?>)
         if (stage == "remote" && connection == "disconnected" && active != null) reconnect()
     }
     fun background() {
+        // The foreground service keeps the process and the TV connection
+        // alive in the background (island shows the state, tapping returns).
+        // Only tear down when we are not on the remote screen at all.
         idleJob?.cancel()
-        idleJob = scope.launch {
-            delay(15_000)
-            if (stage == "remote") {
-                actionJob?.cancel()
-                closeClient()
-                emit()
-            }
-        }
+        if (stage != "remote") return
+        syncKeepAlive()
+        if (connection == "disconnected" && active != null) reconnect()
     }
     fun destroy() {
+        RemoteStatusNotifier.stop(app)
         scope.cancel()
         closePair()
         closeClient()
