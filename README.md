@@ -5,6 +5,8 @@
 
 <img src="docs/assets/launcher-icon.png" alt="LAN Remote 遥控器图标" width="128" />
 
+<img src="docs/assets/release-v0.4.0.png" alt="LAN Remote v0.4.0 发布纪念图：iPhone 遥控式布局、大转盘方向键与小米超级岛" width="720" />
+
 ## 功能
 - 局域网发现、电视 4 位 PIN 配对，密钥仅保存在 Android Keystore 加密的本地存储。
 - 触控板、方向键、点击、长按、主屏、播放/暂停、音量、休眠/唤醒。
@@ -17,8 +19,8 @@
 
 ## 下载与更新
 
-- [GitHub Releases](https://github.com/Gitleonan/lan-remote/releases)：选择对应版本的 ARM64 APK。
-- 新版 App 能检查 GitHub Release；发现更新后，由用户主动确认下载并按 Android 系统提示安装。保持相同包名及签名，才能保留原有配对数据并安装升级。
+- [GitHub Releases](https://github.com/Gitleonan/lan-remote/releases)：选择对应版本的 ARM64 APK 手动下载安装。
+- 应用内自动升级：启动时自动检查新版（每 6 小时最多一次，失败静默不打扰；关于页可手动检查）。发现新版后点「下载更新」，App 内下载 APK 并校验文件大小与 SHA-256，校验通过后调起 Android 系统安装器，由用户最后确认安装，不会静默安装。首次需允许本应用安装未知来源应用，App 内有中文引导。保持相同包名及签名，才能保留原有配对数据并安装升级。
 - GitHub 不可达、API 限流或仓库私有时，本地遥控仍可用；若派生项目使用私有仓库，其 Release 需要认证或单独的公开发布通道。APK 不内置 GitHub Token。
 - 不要安装来源不明的 APK；发布页提供 SHA-256 校验信息。
 

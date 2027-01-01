@@ -56,7 +56,7 @@ class GithubUpdateTransport implements UpdateTransport {
   const GithubUpdateTransport();
 
   static const _timeout = Duration(seconds: 7);
-  static const _assetHosts = {
+  static const assetHosts = {
     'github.com',
     'release-assets.githubusercontent.com',
     'objects.githubusercontent.com',
@@ -94,7 +94,7 @@ class GithubUpdateTransport implements UpdateTransport {
           current.userInfo.isNotEmpty ||
           current.hasFragment ||
           !(asset
-              ? _assetHosts.contains(current.host)
+              ? assetHosts.contains(current.host)
               : current.host == 'api.github.com')) {
         throw const UpdateException(UpdateFailure.invalidRelease);
       }

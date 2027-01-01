@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Directory, File;
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -6,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import 'update_download.dart';
 import 'update_service.dart';
 
 void main() {
@@ -38,9 +40,11 @@ class LanRemote extends StatefulWidget {
   const LanRemote({
     super.key,
     this.updateService = const ReleaseUpdateService(),
+    this.apkDownloader,
   });
 
   final ReleaseUpdateService updateService;
+  final ApkDownloader? apkDownloader;
 
   @override
   State<LanRemote> createState() => _LanRemoteState();
@@ -84,6 +88,7 @@ class _LanRemoteState extends State<LanRemote> {
       themeMode: mode,
       home: RemoteHome(
         updateService: widget.updateService,
+        apkDownloader: widget.apkDownloader,
         toggleTheme: () {
           final dark = mode != ThemeMode.dark;
           setState(() => mode = dark ? ThemeMode.dark : ThemeMode.light);
@@ -107,8 +112,10 @@ class RemoteHome extends StatefulWidget {
     required this.toggleTheme,
     required this.onTheme,
     this.updateService = const ReleaseUpdateService(),
+    this.apkDownloader,
   });
   final ReleaseUpdateService updateService;
+  final ApkDownloader? apkDownloader;
   final VoidCallback toggleTheme;
   final ValueChanged<bool> onTheme;
   @override
@@ -193,8 +200,24 @@ class _RemoteHomeState extends State<RemoteHome> {
     if (!mounted || version == null) return;
     setState(() => installedVersion = version);
     if (version.arm64) {
-      // Background lookup is best-effort, after LAN discovery begins. It never
-      // blocks remote controls, opens a browser, or shows a modal on startup.
+      // Background lookup is best-effort, after LAN discovery begins, and
+      // throttled to once per 6 hours. It never blocks remote controls,
+      // opens a browser, or shows a modal on startup; failures stay silent.
+      int? lastCheckMs;
+      try {
+        final value = await updateChannel.invokeMethod<dynamic>(
+          'lastUpdateCheck',
+        );
+        if (value is num && value > 0) lastCheckMs = value.toInt();
+      } catch (_) {}
+      if (!mounted) return;
+      const throttle = UpdateCheckThrottle();
+      if (!throttle.shouldCheck(
+        lastCheckMs: lastCheckMs,
+        nowMs: DateTime.now().millisecondsSinceEpoch,
+      )) {
+        return;
+      }
       updateTimer = Timer(const Duration(seconds: 3), () {
         unawaited(checkUpdate(manual: false));
       });
@@ -209,6 +232,14 @@ class _RemoteHomeState extends State<RemoteHome> {
     updateTimer?.cancel();
     checkingUpdate = true;
     if (manual) notice('正在检查 GitHub 最新版本…');
+    // Record every attempt so startup checks stay throttled even offline.
+    unawaited(
+      updateChannel
+          .invokeMethod<dynamic>('recordUpdateCheck', {
+            'atMs': DateTime.now().millisecondsSinceEpoch,
+          })
+          .catchError((_) => null),
+    );
     try {
       final installed = installedVersion ?? await readInstalledVersion();
       if (!mounted) return;
@@ -266,49 +297,23 @@ class _RemoteHomeState extends State<RemoteHome> {
 
   Future<void> showUpdate(AvailableUpdate update) async {
     if (!mounted) return;
-    final action = await showDialog<String>(
+    await showDialog<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('发现新版本 ${update.version}'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('当前版本：${installedVersion?.name ?? '未知'}'),
-            const SizedBox(height: 8),
-            Text(
-              'ARM64 APK · ${(update.size / (1024 * 1024)).toStringAsFixed(1)} MB',
-            ),
-            const SizedBox(height: 12),
-            const Text(
-              'APK 由浏览器下载，安装由 Android 系统确认并验证应用签名，不会静默安装。可在 GitHub 查看发布说明。',
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('稍后'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, 'release'),
-            child: const Text('发布说明'),
-          ),
-          FilledButton.icon(
-            onPressed: () => Navigator.pop(ctx, 'apk'),
-            icon: const Icon(Icons.download_outlined),
-            label: const Text('下载 APK'),
-          ),
-        ],
+      barrierDismissible: false,
+      builder: (ctx) => UpdateDialog(
+        update: update,
+        installedName: installedVersion?.name,
+        downloader: widget.apkDownloader ?? GithubApkDownloader(),
+        onOpenRelease: () => openReleasePage(update),
       ),
     );
-    if (!mounted || (action != 'apk' && action != 'release')) return;
-    final apk = action == 'apk';
+  }
+
+  Future<void> openReleasePage(AvailableUpdate update) async {
     try {
-      final opened = await updateChannel.invokeMethod<bool>(
-        apk ? 'openApk' : 'openRelease',
-        {'url': (apk ? update.apkUrl : update.releaseUrl).toString()},
-      );
+      final opened = await updateChannel.invokeMethod<bool>('openRelease', {
+        'url': update.releaseUrl.toString(),
+      });
       if (opened != true && mounted) notice('无法打开浏览器，请稍后重试');
     } catch (_) {
       if (mounted) notice('无法打开浏览器，请稍后重试');
@@ -2674,4 +2679,206 @@ class _PhotoPetals extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+enum _UpdatePhase { idle, downloading, needsPermission, installing, error }
+
+/// In-app update flow: download inside the app, verify size + SHA-256
+/// against the validated manifest, then hand the file to the Android
+/// system installer. The user always confirms the actual install; nothing
+/// is installed silently.
+class UpdateDialog extends StatefulWidget {
+  const UpdateDialog({
+    super.key,
+    required this.update,
+    required this.installedName,
+    required this.downloader,
+    required this.onOpenRelease,
+  });
+
+  final AvailableUpdate update;
+  final String? installedName;
+  final ApkDownloader downloader;
+  final VoidCallback onOpenRelease;
+
+  @override
+  State<UpdateDialog> createState() => _UpdateDialogState();
+}
+
+class _UpdateDialogState extends State<UpdateDialog> {
+  _UpdatePhase phase = _UpdatePhase.idle;
+  double progress = 0;
+  String? errorText;
+  File? downloadedFile;
+  UpdateCancelToken? cancelToken;
+
+  String get _sizeText =>
+      '${(widget.update.size / (1024 * 1024)).toStringAsFixed(1)} MB';
+
+  Future<void> _download() async {
+    setState(() {
+      phase = _UpdatePhase.downloading;
+      progress = 0;
+      errorText = null;
+    });
+    cancelToken = UpdateCancelToken();
+    try {
+      final dirPath = await updateChannel.invokeMethod<String>('updateDir');
+      if (dirPath == null || dirPath.isEmpty) {
+        throw const UpdateDownloadException(UpdateDownloadFailure.network);
+      }
+      final file = await widget.downloader.download(
+        widget.update,
+        Directory(dirPath),
+        cancelToken: cancelToken,
+        onProgress: (received, total) {
+          if (mounted && total > 0) {
+            setState(() => progress = received / total);
+          }
+        },
+      );
+      downloadedFile = file;
+      if (!mounted) return;
+      await _install();
+    } on UpdateDownloadException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        phase = _UpdatePhase.error;
+        errorText = switch (error.failure) {
+          UpdateDownloadFailure.cancelled => '已取消下载',
+          UpdateDownloadFailure.sizeMismatch ||
+          UpdateDownloadFailure.hashMismatch => '下载文件校验失败，已删除，请重新下载',
+          UpdateDownloadFailure.invalidSource => '更新来源验证失败，请稍后重试',
+          UpdateDownloadFailure.network => '下载失败，请检查网络后重试',
+        };
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        phase = _UpdatePhase.error;
+        errorText = '下载失败，请检查网络后重试';
+      });
+    }
+  }
+
+  Future<void> _install() async {
+    final file = downloadedFile;
+    if (file == null) return;
+    setState(() => phase = _UpdatePhase.installing);
+    String? result;
+    try {
+      result = await updateChannel.invokeMethod<String>('installApk', {
+        'path': file.path,
+      });
+    } catch (_) {
+      result = null;
+    }
+    if (!mounted) return;
+    switch (result) {
+      case 'started':
+        Navigator.pop(context);
+      case 'needsPermission':
+        setState(() => phase = _UpdatePhase.needsPermission);
+      default:
+        setState(() {
+          phase = _UpdatePhase.error;
+          errorText = '无法调起系统安装器，请稍后重试或手动下载安装';
+        });
+    }
+  }
+
+  Future<void> _openInstallSettings() async {
+    try {
+      await updateChannel.invokeMethod<bool>('openInstallSettings');
+    } catch (_) {}
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final update = widget.update;
+    return AlertDialog(
+      title: Text('发现新版本 ${update.version}'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('当前版本：${widget.installedName ?? '未知'}'),
+          const SizedBox(height: 8),
+          Text('ARM64 APK · $_sizeText'),
+          const SizedBox(height: 12),
+          ...switch (phase) {
+            _UpdatePhase.idle => [
+              const Text('在应用内下载并校验文件完整性，校验通过后由 Android 系统确认安装，不会静默安装。'),
+            ],
+            _UpdatePhase.downloading => [
+              LinearProgressIndicator(value: progress > 0 ? progress : null),
+              const SizedBox(height: 8),
+              Text('正在下载… ${(progress * 100).toStringAsFixed(0)}%（$_sizeText）'),
+            ],
+            _UpdatePhase.needsPermission => [
+              const Text('下载完成且校验通过。还差一步：请允许本应用安装未知来源应用，开启后回到这里点「继续安装」。'),
+            ],
+            _UpdatePhase.installing => [
+              const Row(
+                children: [
+                  SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                  SizedBox(width: 12),
+                  Text('正在调起系统安装器…'),
+                ],
+              ),
+            ],
+            _UpdatePhase.error => [
+              Text(
+                errorText ?? '更新失败，请稍后重试',
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+            ],
+          },
+        ],
+      ),
+      actions: switch (phase) {
+        _UpdatePhase.idle => [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('稍后'),
+          ),
+          TextButton(
+            onPressed: widget.onOpenRelease,
+            child: const Text('发布说明'),
+          ),
+          FilledButton.icon(
+            onPressed: _download,
+            icon: const Icon(Icons.download_outlined),
+            label: const Text('下载更新'),
+          ),
+        ],
+        _UpdatePhase.downloading => [
+          TextButton(
+            onPressed: () => cancelToken?.cancel(),
+            child: const Text('取消下载'),
+          ),
+        ],
+        _UpdatePhase.needsPermission => [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('稍后'),
+          ),
+          TextButton(onPressed: _openInstallSettings, child: const Text('去开启')),
+          FilledButton(onPressed: _install, child: const Text('继续安装')),
+        ],
+        _UpdatePhase.installing => const [],
+        _UpdatePhase.error => [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('关闭'),
+          ),
+          FilledButton(onPressed: _download, child: const Text('重新下载')),
+        ],
+      },
+    );
+  }
 }

@@ -17,6 +17,7 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
 
 class MainActivity : FlutterActivity() {
     private var sink: EventChannel.EventSink? = null
@@ -107,6 +108,14 @@ class MainActivity : FlutterActivity() {
                     "version" -> result.success(installedVersion())
                     "openRelease" -> result.success(openGithubRelease(call.argument<String>("url"), false))
                     "openApk" -> result.success(openGithubRelease(call.argument<String>("url"), true))
+                    "lastUpdateCheck" -> result.success(lastUpdateCheck())
+                    "recordUpdateCheck" -> {
+                        recordUpdateCheck(call.argument<Number>("atMs")?.toLong() ?: 0L)
+                        result.success(true)
+                    }
+                    "updateDir" -> result.success(updateDir().absolutePath)
+                    "installApk" -> result.success(installApk(call.argument<String>("path")))
+                    "openInstallSettings" -> result.success(openInstallSettings())
                     else -> result.notImplemented()
                 }
             } catch (e: Exception) { result.error("UPDATE_ERROR", e.javaClass.simpleName, null) }
@@ -176,6 +185,74 @@ class MainActivity : FlutterActivity() {
             startActivity(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE))
             true
         } catch (_: Exception) { false }
+    }
+
+    private fun updatePrefs() =
+        getSharedPreferences("lan_remote", Context.MODE_PRIVATE)
+
+    private fun lastUpdateCheck(): Long =
+        updatePrefs().getLong("lastUpdateCheckMs", 0L)
+
+    private fun recordUpdateCheck(atMs: Long) {
+        if (atMs > 0) updatePrefs().edit().putLong("lastUpdateCheckMs", atMs).apply()
+    }
+
+    private fun updateDir(): File = File(cacheDir, "updates").apply { mkdirs() }
+
+    /**
+     * Hands a verified APK to the system installer. Only files inside the
+     * app-private update cache are accepted; Dart verifies size + SHA-256
+     * against the release manifest before this is ever called, and Android
+     * still verifies the package signature and asks the user to confirm.
+     * Returns "started", "needsPermission", or "failed".
+     */
+    private fun installApk(path: String?): String {
+        if (path == null) return "failed"
+        val file = try { File(path).canonicalFile } catch (_: Exception) { return "failed" }
+        val dir = try { updateDir().canonicalFile } catch (_: Exception) { return "failed" }
+        if (!file.isFile || file.parentFile != dir ||
+            !file.name.matches(Regex("LAN-Remote-v[0-9]+\\.[0-9]+\\.[0-9]+-arm64\\.apk"))
+        ) return "failed"
+        if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+            return "needsPermission"
+        }
+        return try {
+            val uri = Uri.Builder()
+                .scheme("content")
+                .authority("$packageName.fileprovider")
+                .appendPath(file.name)
+                .build()
+            startActivity(
+                Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(uri, "application/vnd.android.package-archive")
+                    .addFlags(
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                            Intent.FLAG_ACTIVITY_NEW_TASK,
+                    ),
+            )
+            "started"
+        } catch (_: Exception) { "failed" }
+    }
+
+    private fun openInstallSettings(): Boolean {
+        if (Build.VERSION.SDK_INT < 26) return false
+        val attempts = listOf(
+            Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:$packageName"),
+            ),
+            Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES),
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                .setData(Uri.parse("package:$packageName")),
+        )
+        for (intent in attempts) {
+            try {
+                startActivity(intent)
+                return true
+            } catch (_: Exception) {
+            }
+        }
+        return false
     }
 
     // Hardware volume keys mirror the iPhone remote while a TV is connected.
