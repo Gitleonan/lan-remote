@@ -55,7 +55,7 @@ jobs:
       - name: Flutter unit and widget tests
         run: flutter test
       - name: Kotlin Companion protocol tests
-        run: cd android && ./gradlew --no-daemon :protocol:test
+        run: cd android && ./gradlew --no-daemon :protocol:test :app:testDebugUnitTest
       - name: Build main/PR DEV APK (not a stable signed update)
         if: github.ref_type != 'tag'
         env:

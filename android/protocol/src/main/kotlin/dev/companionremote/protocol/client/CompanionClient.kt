@@ -70,6 +70,16 @@ class CompanionClient(
      */
     val keyboardFocus: StateFlow<KeyboardFocusState> = _keyboardFocus
 
+    private val _powerStatus = MutableStateFlow(SystemStatus.Unknown)
+
+    /**
+     * Real TV power state from `(TV)SystemStatus` events and
+     * [fetchAttentionState]; [SystemStatus.Unknown] until tvOS reports one.
+     * Event name varies by tvOS version, so match any name containing
+     * "SystemStatus" and read the numeric `state` field.
+     */
+    val powerStatus: StateFlow<SystemStatus> = _powerStatus
+
     /** Verify credentials, enable encryption and run the connect sequence. */
     suspend fun connect() {
         connection.start()
@@ -80,6 +90,11 @@ class CompanionClient(
             events.collect { event ->
                 if (event.name == "_tiStarted" || event.name == "_tiStopped") {
                     onFocusEvent(event.content)
+                }
+                if (event.name.contains("SystemStatus")) {
+                    (event.content["state"] as? Number)?.let {
+                        _powerStatus.value = SystemStatus.fromCode(it.toLong())
+                    }
                 }
             }
         }
@@ -415,7 +430,11 @@ class CompanionClient(
     /** Fetch the attention (power) state; null if unsupported by this tvOS. */
     suspend fun fetchAttentionState(): SystemStatus? = try {
         val response = sendRequest("FetchAttentionState", emptyMap())
-        (contentOf(response)["state"] as? Long)?.let { SystemStatus.fromCode(it) }
+        (contentOf(response)["state"] as? Number)?.let {
+            SystemStatus.fromCode(it.toLong()).also { status ->
+                if (status != SystemStatus.Unknown) _powerStatus.value = status
+            }
+        }
     } catch (e: CompanionCommandException) {
         null // newer tvOS drops the handler; rely on SystemStatus events
     }

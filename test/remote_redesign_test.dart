@@ -19,6 +19,8 @@ void main() {
           'granted': true,
           'enabled': true,
           'xiaomi': true,
+          'focusProtocol': 3,
+          'focusGranted': true,
           'batteryUnrestricted': true,
         };
       }

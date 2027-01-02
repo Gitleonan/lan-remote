@@ -48,6 +48,7 @@ android {
             signingConfig = signingConfigs.getByName(if (haveReleaseSigning) "lanRemoteRelease" else "debug")
         }
     }
+    testOptions { unitTests.all { it.useJUnitPlatform() } }
     packaging {
         resources.excludes += setOf("META-INF/LICENSE*", "META-INF/versions/**")
         // Some Android libraries supply their own native artifacts for ABIs
@@ -63,6 +64,8 @@ android {
 kotlin { compilerOptions { jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17 } }
 flutter { source = "../.." }
 dependencies {
+    testImplementation("org.junit.jupiter:junit-jupiter:5.11.4")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher:1.11.4")
     implementation(project(":protocol"))
     implementation("androidx.datastore:datastore-preferences:1.1.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")

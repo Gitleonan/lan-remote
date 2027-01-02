@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import 'power_toggle.dart';
 import 'update_download.dart';
 import 'update_service.dart';
 
@@ -122,7 +123,7 @@ class RemoteHome extends StatefulWidget {
   State<RemoteHome> createState() => _RemoteHomeState();
 }
 
-class _RemoteHomeState extends State<RemoteHome> {
+class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
   Map<dynamic, dynamic> state = {
     'stage': 'devices',
     'connection': 'disconnected',
@@ -150,6 +151,17 @@ class _RemoteHomeState extends State<RemoteHome> {
   bool guideDismissed = false;
   Map<String, dynamic>? notifStatus;
   String stage = 'devices';
+  // Optimistic power state right after we send Wake/Sleep, until the TV
+  // reports a (possibly different) real SystemStatus.
+  TvPower? powerOverride;
+  TvPower lastReportedPower = TvPower.unknown;
+
+  TvPower get tvPower =>
+      powerOverride ??
+      effectiveTvPower(
+        reported: state['powerState'],
+        lastPowerAction: state['lastPowerAction'],
+      );
 
   bool get connected => state['connection'] == 'connected';
   bool get tvFocused => connected && state['keyboard'] == 'Focused';
@@ -158,6 +170,7 @@ class _RemoteHomeState extends State<RemoteHome> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     text.addListener(textChanged);
     subscription = events.receiveBroadcastStream().listen(
       (event) {
@@ -234,11 +247,9 @@ class _RemoteHomeState extends State<RemoteHome> {
     if (manual) notice('正在检查 GitHub 最新版本…');
     // Record every attempt so startup checks stay throttled even offline.
     unawaited(
-      updateChannel
-          .invokeMethod<dynamic>('recordUpdateCheck', {
-            'atMs': DateTime.now().millisecondsSinceEpoch,
-          })
-          .catchError((_) => null),
+      updateChannel.invokeMethod<dynamic>('recordUpdateCheck', {
+        'atMs': DateTime.now().millisecondsSinceEpoch,
+      }).catchError((_) => null),
     );
     try {
       final installed = installedVersion ?? await readInstalledVersion();
@@ -432,6 +443,12 @@ class _RemoteHomeState extends State<RemoteHome> {
         inputDirty = false;
       }
     });
+    final reportedPower = parseTvPower(next['powerState']);
+    if (reportedPower != TvPower.unknown &&
+        reportedPower != lastReportedPower) {
+      lastReportedPower = reportedPower;
+      powerOverride = null;
+    }
     if (next['darkTheme'] is bool) widget.onTheme(next['darkTheme'] as bool);
     if (next['touchMode'] is bool && next['touchMode'] != touchMode) {
       setState(() => touchMode = next['touchMode'] as bool);
@@ -530,6 +547,14 @@ class _RemoteHomeState extends State<RemoteHome> {
     }
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Returning from system settings: re-check notification/island switches.
+    if (state == AppLifecycleState.resumed) {
+      unawaited(refreshNotifStatus());
+    }
+  }
+
   Future<void> refreshNotifStatus() async {
     try {
       final data = await control.invokeMapMethod<String, dynamic>(
@@ -544,7 +569,8 @@ class _RemoteHomeState extends State<RemoteHome> {
     if (n == null || guideDismissed) return false;
     return n['granted'] != true ||
         n['enabled'] != true ||
-        n['batteryUnrestricted'] != true;
+        n['batteryUnrestricted'] != true ||
+        (n['xiaomi'] == true && n['focusGranted'] != true);
   }
 
   Widget guideBanner() {
@@ -577,8 +603,9 @@ class _RemoteHomeState extends State<RemoteHome> {
           const SizedBox(height: 6),
           Text(
             xiaomi
-                ? '允许通知后，切到后台时超级岛会显示「电视 · 已连接」，点岛即可回到遥控；'
-                    '再把本应用的省电策略设为「无限制」，后台连接才不会被系统断开。'
+                ? '允许通知后，切到后台时超级岛会显示「电视 · 已连接」，点岛即可回到遥控。'
+                    '若岛不显示，到本应用的通知设置里打开「焦点通知 / 超级岛」开关；'
+                    '再把省电策略设为「无限制」，后台连接才不会被系统断开。'
                 : '允许通知并把省电策略设为「无限制」后，切到后台连接会保持，'
                     '通知栏显示状态，点按即可回到遥控。',
             style: TextStyle(fontSize: 12.5, color: colors.onSurfaceVariant),
@@ -594,6 +621,14 @@ class _RemoteHomeState extends State<RemoteHome> {
                     await invoke('openNotificationSettings', null, false);
                   },
                   child: const Text('开通知权限'),
+                ),
+              if (xiaomi && n['focusGranted'] != true)
+                FilledButton.tonal(
+                  onPressed: () async {
+                    haptic();
+                    await invoke('openNotificationSettings', null, false);
+                  },
+                  child: const Text('开超级岛权限'),
                 ),
               if (n['batteryUnrestricted'] != true)
                 FilledButton.tonal(
@@ -728,7 +763,24 @@ class _RemoteHomeState extends State<RemoteHome> {
     );
   }
 
-  void power() {
+  /// Send Wake/Sleep and remember it optimistically; the native side also
+  /// persists it as the last power action for inference after a restart.
+  void sendPower(String keyName) {
+    if (!connected) return;
+    setState(() => powerOverride = powerAfterKey(keyName));
+    key(keyName);
+    notice(keyName == 'Wake' ? '已发送唤醒' : '已发送睡眠');
+  }
+
+  /// Single tap toggles: asleep -> Wake, awake/unknown -> Sleep.
+  void powerTap() {
+    if (!connected) return;
+    sendPower(nextPowerKey(tvPower));
+  }
+
+  /// Long press keeps the explicit choice as a fallback when the inferred
+  /// state does not match the TV (e.g. someone used the physical remote).
+  void powerMenu() {
     if (!connected) return;
     showModalBottomSheet<void>(
       context: context,
@@ -742,7 +794,7 @@ class _RemoteHomeState extends State<RemoteHome> {
               title: const Text('唤醒 Apple TV'),
               onTap: () {
                 Navigator.pop(ctx);
-                key('Wake');
+                sendPower('Wake');
               },
             ),
             ListTile(
@@ -750,7 +802,7 @@ class _RemoteHomeState extends State<RemoteHome> {
               title: const Text('使 Apple TV 睡眠'),
               onTap: () {
                 Navigator.pop(ctx);
-                key('Sleep');
+                sendPower('Sleep');
               },
             ),
           ],
@@ -1268,11 +1320,24 @@ class _RemoteHomeState extends State<RemoteHome> {
                 _SoftControl(
                   diameter: 54,
                   icon: Icons.power_settings_new_rounded,
-                  tooltip: '电源',
+                  // Moon badge + dimmed icon while the TV is (believed)
+                  // asleep, so the next tap clearly means "wake".
+                  badgeIcon:
+                      tvPower == TvPower.asleep ? Icons.bedtime_rounded : null,
+                  dimmed: tvPower == TvPower.asleep,
+                  tooltip: tvPower == TvPower.asleep
+                      ? '唤醒 Apple TV（长按选择）'
+                      : '使 Apple TV 睡眠（长按选择）',
                   onTap: connected
                       ? () {
                           haptic();
-                          power();
+                          powerTap();
+                        }
+                      : null,
+                  onHold: connected
+                      ? () {
+                          haptic();
+                          powerMenu();
                         }
                       : null,
                 ),
@@ -1555,7 +1620,7 @@ class _RemoteHomeState extends State<RemoteHome> {
                     icon: Icons.bedtime_outlined,
                     tooltip: '睡眠',
                     label: '睡眠',
-                    onTap: connected ? () => key('Sleep') : null,
+                    onTap: connected ? () => sendPower('Sleep') : null,
                   ),
                   _ToolIcon(
                     icon: Icons.info_outline,
@@ -1685,6 +1750,7 @@ class _RemoteHomeState extends State<RemoteHome> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     subscription.cancel();
     textTimer?.cancel();
     updateTimer?.cancel();
@@ -2309,6 +2375,8 @@ class _SoftControl extends StatelessWidget {
     this.onTap,
     this.onHold,
     this.emphasis = false,
+    this.badgeIcon,
+    this.dimmed = false,
   });
   final double diameter;
   final IconData icon;
@@ -2316,6 +2384,8 @@ class _SoftControl extends StatelessWidget {
   final VoidCallback? onTap;
   final VoidCallback? onHold;
   final bool emphasis;
+  final IconData? badgeIcon;
+  final bool dimmed;
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
@@ -2368,12 +2438,30 @@ class _SoftControl extends StatelessWidget {
                     ),
                   ],
                 ),
-                child: Icon(
-                  icon,
-                  size: diameter * .43,
-                  color: enabled
-                      ? scheme.onSurface
-                      : scheme.onSurface.withValues(alpha: .3),
+                child: Stack(
+                  alignment: Alignment.center,
+                  clipBehavior: Clip.none,
+                  children: [
+                    Icon(
+                      icon,
+                      size: diameter * .43,
+                      color: !enabled
+                          ? scheme.onSurface.withValues(alpha: .3)
+                          : dimmed
+                              ? scheme.onSurface.withValues(alpha: .45)
+                              : scheme.onSurface,
+                    ),
+                    if (badgeIcon != null)
+                      Positioned(
+                        right: -diameter * .16,
+                        bottom: -diameter * .1,
+                        child: Icon(
+                          badgeIcon,
+                          size: diameter * .3,
+                          color: scheme.primary,
+                        ),
+                      ),
+                  ],
                 ),
               ),
             ),
@@ -2747,7 +2835,8 @@ class _UpdateDialogState extends State<UpdateDialog> {
         errorText = switch (error.failure) {
           UpdateDownloadFailure.cancelled => '已取消下载',
           UpdateDownloadFailure.sizeMismatch ||
-          UpdateDownloadFailure.hashMismatch => '下载文件校验失败，已删除，请重新下载',
+          UpdateDownloadFailure.hashMismatch =>
+            '下载文件校验失败，已删除，请重新下载',
           UpdateDownloadFailure.invalidSource => '更新来源验证失败，请稍后重试',
           UpdateDownloadFailure.network => '下载失败，请检查网络后重试',
         };
@@ -2808,76 +2897,78 @@ class _UpdateDialogState extends State<UpdateDialog> {
           const SizedBox(height: 12),
           ...switch (phase) {
             _UpdatePhase.idle => [
-              const Text('在应用内下载并校验文件完整性，校验通过后由 Android 系统确认安装，不会静默安装。'),
-            ],
+                const Text('在应用内下载并校验文件完整性，校验通过后由 Android 系统确认安装，不会静默安装。'),
+              ],
             _UpdatePhase.downloading => [
-              LinearProgressIndicator(value: progress > 0 ? progress : null),
-              const SizedBox(height: 8),
-              Text('正在下载… ${(progress * 100).toStringAsFixed(0)}%（$_sizeText）'),
-            ],
+                LinearProgressIndicator(value: progress > 0 ? progress : null),
+                const SizedBox(height: 8),
+                Text(
+                    '正在下载… ${(progress * 100).toStringAsFixed(0)}%（$_sizeText）'),
+              ],
             _UpdatePhase.needsPermission => [
-              const Text('下载完成且校验通过。还差一步：请允许本应用安装未知来源应用，开启后回到这里点「继续安装」。'),
-            ],
+                const Text('下载完成且校验通过。还差一步：请允许本应用安装未知来源应用，开启后回到这里点「继续安装」。'),
+              ],
             _UpdatePhase.installing => [
-              const Row(
-                children: [
-                  SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  ),
-                  SizedBox(width: 12),
-                  Text('正在调起系统安装器…'),
-                ],
-              ),
-            ],
+                const Row(
+                  children: [
+                    SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                    SizedBox(width: 12),
+                    Text('正在调起系统安装器…'),
+                  ],
+                ),
+              ],
             _UpdatePhase.error => [
-              Text(
-                errorText ?? '更新失败，请稍后重试',
-                style: TextStyle(color: Theme.of(context).colorScheme.error),
-              ),
-            ],
+                Text(
+                  errorText ?? '更新失败，请稍后重试',
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ],
           },
         ],
       ),
       actions: switch (phase) {
         _UpdatePhase.idle => [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('稍后'),
-          ),
-          TextButton(
-            onPressed: widget.onOpenRelease,
-            child: const Text('发布说明'),
-          ),
-          FilledButton.icon(
-            onPressed: _download,
-            icon: const Icon(Icons.download_outlined),
-            label: const Text('下载更新'),
-          ),
-        ],
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('稍后'),
+            ),
+            TextButton(
+              onPressed: widget.onOpenRelease,
+              child: const Text('发布说明'),
+            ),
+            FilledButton.icon(
+              onPressed: _download,
+              icon: const Icon(Icons.download_outlined),
+              label: const Text('下载更新'),
+            ),
+          ],
         _UpdatePhase.downloading => [
-          TextButton(
-            onPressed: () => cancelToken?.cancel(),
-            child: const Text('取消下载'),
-          ),
-        ],
+            TextButton(
+              onPressed: () => cancelToken?.cancel(),
+              child: const Text('取消下载'),
+            ),
+          ],
         _UpdatePhase.needsPermission => [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('稍后'),
-          ),
-          TextButton(onPressed: _openInstallSettings, child: const Text('去开启')),
-          FilledButton(onPressed: _install, child: const Text('继续安装')),
-        ],
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('稍后'),
+            ),
+            TextButton(
+                onPressed: _openInstallSettings, child: const Text('去开启')),
+            FilledButton(onPressed: _install, child: const Text('继续安装')),
+          ],
         _UpdatePhase.installing => const [],
         _UpdatePhase.error => [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('关闭'),
-          ),
-          FilledButton(onPressed: _download, child: const Text('重新下载')),
-        ],
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('关闭'),
+            ),
+            FilledButton(onPressed: _download, child: const Text('重新下载')),
+          ],
       },
     );
   }

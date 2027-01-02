@@ -51,10 +51,17 @@ class MainActivity : FlutterActivity() {
             PackageManager.PERMISSION_GRANTED
         val manager = getSystemService(NotificationManager::class.java)
         val power = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val xiaomi = RemoteStatusNotifier.isXiaomi()
         return mapOf(
             "granted" to granted,
             "enabled" to (manager?.areNotificationsEnabled() ?: false),
-            "xiaomi" to RemoteStatusNotifier.isXiaomi(),
+            "xiaomi" to xiaomi,
+            // HyperOS island: protocol 3 = 超级岛; focusGranted is the
+            // official canShowFocus answer (user switch + platform grant).
+            "focusProtocol" to
+                if (xiaomi) RemoteStatusNotifier.focusProtocol(this) else 0,
+            "focusGranted" to
+                (xiaomi && RemoteStatusNotifier.canShowFocus(this)),
             "batteryUnrestricted" to
                 (power?.isIgnoringBatteryOptimizations(packageName) ?: false),
         )
@@ -139,7 +146,17 @@ class MainActivity : FlutterActivity() {
                     "submitText" -> controller.submitText(call.argument<String>("text") ?: "", call.argument<Boolean>("replace") ?: false)
                     "setTheme" -> { controller.setTheme(call.argument<Boolean>("dark") ?: false); true }
                     "setTouchMode" -> { controller.setTouchMode(call.argument<Boolean>("touch") ?: true); true }
-                    "notificationStatus" -> notificationStatus()
+                    "notificationStatus" -> {
+                        Thread {
+                            val status = try {
+                                notificationStatus()
+                            } catch (_: Exception) {
+                                emptyMap<String, Any>()
+                            }
+                            runOnUiThread { result.success(status) }
+                        }.start()
+                        return@setMethodCallHandler
+                    }
                     "openNotificationSettings" -> openNotificationSettings()
                     "openBatterySettings" -> openBatterySettings()
                     "mute" -> controller.toggleMute()
@@ -273,7 +290,17 @@ class MainActivity : FlutterActivity() {
         return super.onKeyUp(keyCode, event)
     }
 
-    override fun onResume() { super.onResume(); remote?.foreground() }
-    override fun onStop() { remote?.background(); super.onStop() }
+    override fun onResume() {
+        super.onResume()
+        RemoteStatusNotifier.setForeground(this, true)
+        remote?.foreground()
+    }
+    override fun onStop() {
+        // Island payload goes on only once we leave the foreground, so
+        // opening the app never pops a banner over the remote.
+        RemoteStatusNotifier.setForeground(this, false)
+        remote?.background()
+        super.onStop()
+    }
     override fun onDestroy() { sink = null; remote?.destroy(); remote = null; super.onDestroy() }
 }

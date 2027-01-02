@@ -8,6 +8,7 @@ import dev.companionremote.protocol.client.CompanionClient
 import dev.companionremote.protocol.client.HidCommand
 import dev.companionremote.protocol.client.KeyboardFocusState
 import dev.companionremote.protocol.client.MediaControlCommand
+import dev.companionremote.protocol.client.SystemStatus
 import dev.companionremote.protocol.client.TouchPhase
 import dev.companionremote.protocol.companion.CompanionConnection
 import dev.companionremote.protocol.hap.HapCredentials
@@ -39,6 +40,7 @@ class RemoteController(context: Context, private val notify: (Map<String, Any?>)
     private var scanJob: Job? = null
     private var actionJob: Job? = null
     private var monitorJob: Job? = null
+    private var powerJob: Job? = null
     private var commandJob: Job? = null
     private var idleJob: Job? = null
     private var queue: Channel<suspend (CompanionClient) -> Unit>? = null
@@ -51,6 +53,7 @@ class RemoteController(context: Context, private val notify: (Map<String, Any?>)
     private var muted = false
     private var rememberedVolume: Double? = null
     private var notice: String? = null
+    private var powerState = "unknown" // awake / asleep / unknown (real, from tvOS)
     private var noticeRevision = 0
 
     fun state(): Map<String, Any?> = mapOf(
@@ -61,6 +64,8 @@ class RemoteController(context: Context, private val notify: (Map<String, Any?>)
         "keyboard" to keyboard, "focusGeneration" to focusGeneration, "text" to text, "textRevision" to textRevision,
         "apps" to apps, "appLoading" to appLoading, "muted" to muted,
         "notice" to notice, "noticeRevision" to noticeRevision,
+        "powerState" to powerState,
+        "lastPowerAction" to prefs.getString("lastPowerAction", null),
         "darkTheme" to prefs.getBoolean("darkTheme", false),
         "touchMode" to prefs.getBoolean("touchMode", true)
     )
@@ -229,6 +234,7 @@ class RemoteController(context: Context, private val notify: (Map<String, Any?>)
     private suspend fun connectNow(device: DiscoveredAtv, saved: HapCredentials) {
         connection = "connecting"
         message = null
+        powerState = "unknown"
         keyboard = "Unknown"
         focusGeneration++
         text = ""
@@ -310,6 +316,7 @@ class RemoteController(context: Context, private val notify: (Map<String, Any?>)
         }
     }
     private fun closeClient() {
+        powerJob?.cancel()
         monitorJob?.cancel()
         commandJob?.cancel()
         queue?.close()
@@ -317,6 +324,7 @@ class RemoteController(context: Context, private val notify: (Map<String, Any?>)
         client?.close()
         client = null
         connection = "disconnected"
+        powerState = "unknown"
         muted = false
         rememberedVolume = null
         keyboard = "Unknown"
@@ -345,6 +353,24 @@ class RemoteController(context: Context, private val notify: (Map<String, Any?>)
         }
     }
     private fun observe(c: CompanionClient) {
+        powerJob?.cancel()
+        powerJob = scope.launch {
+            c.powerStatus.collect { status ->
+                val mapped = when (status) {
+                    SystemStatus.Asleep -> "asleep"
+                    SystemStatus.Awake, SystemStatus.Screensaver,
+                    SystemStatus.Idle -> "awake"
+                    SystemStatus.Unknown -> "unknown"
+                }
+                if (mapped != powerState) {
+                    powerState = mapped
+                    emit()
+                }
+            }
+        }
+        // Ask tvOS once; newer tvOS may drop the handler, then SystemStatus
+        // events (or last-action inference in the UI) carry the state.
+        enqueue { it.fetchAttentionState() }
         monitorJob?.cancel()
         monitorJob = scope.launch {
             c.keyboardSession.collect { session ->
@@ -377,8 +403,16 @@ class RemoteController(context: Context, private val notify: (Map<String, Any?>)
         val cmd = HidCommand.entries.firstOrNull { it.name == name } ?: return false
         return enqueue {
             when (cmd) {
-                HidCommand.Wake -> it.wake()
-                HidCommand.Sleep -> it.sleep()
+                HidCommand.Wake -> {
+                    it.wake()
+                    prefs.edit().putString("lastPowerAction", "Wake").apply()
+                    emit()
+                }
+                HidCommand.Sleep -> {
+                    it.sleep()
+                    prefs.edit().putString("lastPowerAction", "Sleep").apply()
+                    emit()
+                }
                 else -> {
                     if (hold) it.holdButton(cmd) else it.pressButton(cmd)
                     if (cmd == HidCommand.VolumeUp && muted) { muted = false; emit() }
